@@ -523,6 +523,13 @@ public final class CharnessServer: @unchecked Sendable {
                 return (200, .object(project.raw))
             }
         }
+        // every project's git branch at once, read from git's HEAD files (GitHead): {branches: {projectId: "main"}}
+        if method == "GET" && path == "/api/branches" {
+            let projects = q.sync { store.state.projects }
+            var branches = JSONObject()
+            for p in projects { if let b = GitHead.branch(atFolder: p.path) { branches[p.id] = .string(b) } }
+            return (200, ["branches": .object(branches)])
+        }
         if let m = CharnessServer.match(path, "/api/projects/"), m.sub == nil {
             return try q.sync {
                 guard let project = store.state.projects.first(where: { $0.id == m.id }) else { throw Fail(code: 404, message: "no such project") }
@@ -546,7 +553,8 @@ public final class CharnessServer: @unchecked Sendable {
                 guard case .string(let pid)? = b["projectId"], store.state.projects.contains(where: { $0.id == pid }) else {
                     throw Fail(code: 400, message: "unknown project")
                 }
-                let t = ChatThread(id: Store.newId(), projectId: pid, title: "New thread", model: "claude-sonnet-5-5", mode: "edits", now: nowMs())
+                // new threads: Sonnet 5.5, and edits and commands accepted without asking (change per thread below the box)
+                let t = ChatThread(id: Store.newId(), projectId: pid, title: "New thread", model: "claude-sonnet-5-5", mode: "commands", now: nowMs())
                 try store.updateState { $0.threads.append(t) }
                 try store.updateThread(t.id) { _ in }
                 broadcast(["type": "state"])

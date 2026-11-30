@@ -231,6 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 480)
         window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none       // the line under the header is drawn by DetailView instead
+        // The title bar paints no background of its own (its title and buttons stay): it drew a gray band shifted a
+        // few points left of the chat, over the header DetailView draws.
+        window.titlebarAppearsTransparent = true
         let hosting = NSHostingController(rootView: AppShell(launch: launch))
         hosting.sizingOptions = []                              // the window keeps its own size
         hosting.sceneBridgingOptions = [.toolbars, .title]      // SwiftUI's toolbar and title go to this window

@@ -15,8 +15,13 @@ enum Theme {
     static let chat = color(0xFFFFFF, 0x1C1C1E)
     /// The sidebar.
     static let sidebar = color(0xF4F4F5, 0x151517)
+    /// The header above the chat (thread title), and behind the chat itself unless it has its own color.
+    static let header = color(0xF4F4F5, 0x151517)
     /// The selected thread in the sidebar, and hover.
     static let selection = color(0xE4E4E7, 0x2C2C2F)
+    /// In the sidebar: the background of the project holding the open thread, and of the open thread itself.
+    static let projectActive = color(0xE3E3E3, 0x2A2A2D)
+    static let threadActive = color(0xD9D9D9, 0x38383B)
     /// Text.
     static let text = color(0x18181B, 0xF4F4F5)
     /// Claude's replies: a little softer than `text`.
@@ -28,7 +33,7 @@ enum Theme {
     /// Code blocks, command output, tool cards.
     static let code = color(0xFAFAFA, 0x232326)
     /// Hairlines and outlines.
-    static let border = color(0xE4E4E7, 0x333336)
+    static let border = color(0xD9D9D9, 0x333336)
     /// The send button and other highlights: the text color (near-black, near-white in dark mode).
     static let accent = color(0x18181B, 0xF4F4F5)
     /// Links in messages (blue, not underlined, as in T3 Code).
@@ -43,6 +48,17 @@ enum Theme {
     static var nsReplyText: NSColor { nsColor(0x3F3F46, 0xD4D4D8) }
     /// The same as `secondaryText` (list markers in replies).
     static var nsSecondaryText: NSColor { nsColor(0x71717A, 0xA1A1AA) }
+
+    /// Project badges in the sidebar: (background, letters), soft colors; a project keeps the same one
+    /// (ClientText.projectColorIndex).
+    static let badges: [(Color, Color)] = [
+        (color(0xFCE7F3, 0x4A1D35), color(0xBE185D, 0xF9A8D4)),   // pink
+        (color(0xDBEAFE, 0x1E3A5F), color(0x1D4ED8, 0x93C5FD)),   // blue
+        (color(0xFFEDD5, 0x4A2A12), color(0xC2410C, 0xFDBA74)),   // orange
+        (color(0xDCFCE7, 0x14361F), color(0x15803D, 0x86EFAC)),   // green
+        (color(0xEDE9FE, 0x2E2257), color(0x6D28D9, 0xC4B5FD)),   // purple
+        (color(0xCCFBF1, 0x123A36), color(0x0F766E, 0x5EEAD4)),   // teal
+    ]
 
     /// Code colors, as T3 Code shows them: its "readable" Pierre Light (Pierre Light darkened until it reads well
     /// on a light code background) and Pierre Dark. The categories are CharnessCore/Syntax.swift's.
