@@ -56,26 +56,21 @@ struct SidebarView: View {
                 Text("No projects yet").foregroundStyle(Theme.secondaryText)
             }
             ForEach(model.s.projects, id: \.id) { p in
-                Section(isExpanded: Binding(get: { !model.collapsed.contains(p.id) }, set: { open in
-                    if open { model.collapsed.remove(p.id) } else { model.collapsed.insert(p.id) }
-                })) {
-                    let threads = model.s.threads(of: p.id)
-                    if threads.isEmpty {
-                        Text("No threads yet").font(Theme.font(12)).foregroundStyle(Theme.secondaryText)
-                    }
-                    ForEach(threads, id: \.id) { t in
-                        ThreadRow(model: model, thread: t, active: model.selection == t.id)
-                            .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
-                            .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
-                            .listRowBackground(Color.clear)
-                            .contextMenu {
-                                Button("Rename…") { newTitle = t.title; renaming = t }
-                                Divider()
-                                Button("Delete Thread…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
-                            }
-                    }
-                } header: {
-                    ProjectHeader(project: p) { model.newThread(p.id) }
+                // a project and its threads are one block; the one holding the open thread is a white card
+                let threads = model.s.threads(of: p.id)
+                let open = !model.collapsed.contains(p.id)
+                let current = threads.contains { $0.id == model.selection }
+                VStack(alignment: .leading, spacing: 4) {
+                    ProjectHeader(project: p, open: open, branch: model.branches[p.id],
+                                  toggle: {
+                                      // folding and unfolding happen at once, no animation
+                                      var t = Transaction()
+                                      t.disablesAnimations = true
+                                      withTransaction(t) {
+                                          if open { model.collapsed.insert(p.id) } else { model.collapsed.remove(p.id) }
+                                      }
+                                  },
+                                  onNewThread: { model.newThread(p.id) })
                         .contextMenu {
                             Button("New Thread") { model.newThread(p.id) }
                             Button("Show in Finder") {
@@ -84,12 +79,38 @@ struct SidebarView: View {
                             Divider()
                             Button("Remove Project…", role: .destructive) { confirm = .project(id: p.id, name: p.name) }
                         }
+                    if open {
+                        if threads.isEmpty {
+                            Text("No threads yet")
+                                .font(Theme.font(12))
+                                .foregroundStyle(Theme.secondaryText)
+                                .padding(.leading, 25)
+                                .padding(.vertical, 4)
+                        }
+                        ForEach(threads, id: \.id) { t in
+                            ThreadRow(model: model, thread: t, active: model.selection == t.id)
+                                .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
+                                .contextMenu {
+                                    Button("Rename…") { newTitle = t.title; renaming = t }
+                                    Divider()
+                                    Button("Delete Thread…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
+                                }
+                        }
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .background {
+                    if current { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.projectActive) }
+                }
+                .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .background(Theme.sidebar)
+        .background(Theme.sidebar)   // a solid gray, all the way to the top, as the Claude app's sidebar
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .dropDestination(for: URL.self) { urls, _ in
             let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
@@ -161,32 +182,97 @@ struct SidebarView: View {
     }
 }
 
+/// A project's line: its badge and name (a click folds or unfolds its threads), and on the right, on hover, the
+/// new-thread button and the chevron.
 struct ProjectHeader: View {
     let project: Project
+    let open: Bool
+    /// The folder's git branch, shown under its name while the project is open.
+    let branch: String?
+    let toggle: () -> Void
     let onNewThread: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            headerLine
+            branchLine
+        }
+    }
+
+    private var headerLine: some View {
+        HStack(spacing: 7) {
+            ProjectBadge(name: project.name)
             Text(project.name)
-                .font(Theme.font(12, weight: .semibold))
+                .font(Theme.font(Theme.sidebarSize))
                 .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
                 .help(project.path)
             Spacer(minLength: 4)
-            Button(action: onNewThread) { Image(systemName: "square.and.pencil") }
-                .buttonStyle(.borderless)
-                .help("New thread")
-                .opacity(hovering ? 1 : 0.55)
+            // on the right: new thread, then (at the very end) the chevron that folds the project; the same size
+            Button(action: onNewThread) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.secondaryText)
+            .help("New thread")
+            .opacity(hovering ? 1 : 0)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .semibold))
+                .rotationEffect(.degrees(open ? 0 : -90))
+                .frame(width: 16, height: 16)
+                .foregroundStyle(Theme.secondaryText)
+                .opacity(hovering || !open ? 1 : 0)
         }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
         .onHover { hovering = $0 }
+    }
+
+    /// The git branch, under the name (lined up with it, past the badge), while the project is open.
+    @ViewBuilder private var branchLine: some View {
+        if open, let branch {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: Theme.sidebarSize - 3, weight: .medium))
+                Text(branch)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .font(Theme.font(Theme.sidebarSize - 2))
+            .foregroundStyle(Theme.secondaryText)
+            .padding(.leading, 25)
+            .padding(.bottom, 3)
+            .help("Git branch")
+        }
     }
 }
 
+/// A project's two letters on a soft color, as the Claude app marks folders.
+struct ProjectBadge: View {
+    let name: String
+
+    var body: some View {
+        let colors = Theme.badges[ClientText.projectColorIndex(name, count: Theme.badges.count)]
+        Text(ClientText.projectInitials(name))
+            .font(.system(size: 8.5, weight: .bold))
+            .foregroundStyle(colors.1)
+            .frame(width: 18, height: 18)
+            .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(colors.0))
+    }
+}
+
+/// One thread under its project, its name lined up with the project's name and branch: the open thread black on
+/// a gray background (Theme.threadActive), the others gray with none.
 struct ThreadRow: View {
     @ObservedObject var model: AppModel
     let thread: ChatThread
     let active: Bool
-    @State private var hovering = false
 
     var body: some View {
         let needs = model.s.needsApproval(thread.id)
@@ -194,7 +280,7 @@ struct ThreadRow: View {
         HStack(spacing: 6) {
             Text(thread.title)
                 .font(Theme.font(Theme.sidebarSize))
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(active ? Theme.text : Theme.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
@@ -204,14 +290,14 @@ struct ThreadRow: View {
                 ProgressView().controlSize(.mini).help("Running")
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(active ? Theme.selection : hovering ? Theme.selection.opacity(0.55) : Color.clear)
-        )
+        .background {
+            if active { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.threadActive) }
+        }
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        // the name starts 25 points in, as the project's name (past its 18-point badge and 7 of space): 17 + 8 padding
+        .padding(.leading, 17)
     }
 }
 
@@ -223,6 +309,8 @@ struct DetailView: View {
     var body: some View {
         let t = model.s.current?.thread
         VStack(spacing: 0) {
+            // the line under the header, drawn here so it starts exactly at the chat's edge (macOS's own header
+            // background started a few points left of the divider, in a slightly different gray)
             if model.everConnected && !model.s.connected {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -239,8 +327,12 @@ struct DetailView: View {
                 ComposerView(model: model)
             }
         }
-        .background(Theme.chat)
-        .toolbarBackground(Theme.chat, for: .windowToolbar)
+        // The header is drawn here, not by macOS: the window's own header background (and the line under it) started
+        // a couple of points left of the divider. The chat's background goes up under the title, so the header starts
+        // exactly where the chat does; Theme.header is its color, Theme.border the line under it.
+        .background(Theme.header.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .navigationTitle(t?.title ?? "Charness")
         .navigationSubtitle(subtitle)
         .toolbar {
@@ -337,11 +429,12 @@ struct ComposerView: View {
         Group {
             if busy {
                 Button { model.sendOrStop() } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Theme.chat)
+                    // just a small dark square, as in the Claude app
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(Theme.text)
+                        .frame(width: 11, height: 11)
                         .frame(width: 22, height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.text))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Stop")

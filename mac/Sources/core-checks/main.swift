@@ -643,10 +643,23 @@ do {
     let pid = p.objectValue?["id"]?.stringValue ?? ""
     let t = try api.request("POST", "/api/threads", ["projectId": .string(pid)])
     let tid = t.objectValue?["id"]?.stringValue ?? ""
+    check("a new thread starts on Sonnet 5.5, accepting edits and commands",
+          t.objectValue?["model"] == "claude-sonnet-5-5" && t.objectValue?["mode"] == "commands")
+    // the checks below are about approvals: this thread asks before commands
+    _ = try? api.request("PATCH", "/api/threads/\(tid)", ["mode": "edits"])
     check("a 'state' event makes the client refresh: the new project and thread show up",
           waitFor(5) { $0.projects.contains { $0.id == pid } && $0.threads(of: pid).map(\.id) == [tid] })
     withState { $0.applyThread((try? api.request("GET", "/api/threads/\(tid)")) ?? .null) }
     check("opening a thread", withState { $0.current?.thread.id == tid && $0.messages.isEmpty })
+    func branches() -> JSONObject { (try? api.request("GET", "/api/branches"))?.objectValue?["branches"]?.objectValue ?? [:] }
+    check("git branches: none for a folder that isn't a repository", branches()[pid] == nil)
+    let gitInit = Process()
+    gitInit.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    gitInit.arguments = ["git", "init", "-q", "-b", "feature/sidebar", folder]
+    try? gitInit.run()
+    gitInit.waitUntilExit()
+    check("git branches: a real repository's, all projects in one request (even before its first commit)",
+          gitInit.terminationStatus != 0 || branches()[pid] == "feature/sidebar")
 
     let caught: String? = { do { try api.request("PATCH", "/api/threads/nope", ["title": "x"]); return nil }
                             catch let e as APIError { return "\(e.status) \(e.message)" } catch { return "\(error)" } }()
@@ -844,6 +857,49 @@ do {
           ClientText.toolsSummary(["Grep", "Glob", "WebSearch", "Write", "Mystery"]) == "Searched the code 2 times, searched the web, edited a file, used a tool"
           && ClientText.workedFor(5300) == "Worked for 5.3s" && ClientText.workedFor(134_000) == "Worked for 2m 14s"
           && ClientText.workedFor(nil) == "Worked")
+    check("site icons: only https links to real domains get one",
+          Favicon.host(of: "https://Docs.Swift.org/x?y") == "docs.swift.org" && Favicon.host(of: "http://example.com") == nil
+          && Favicon.host(of: "https://localhost:3000") == nil && Favicon.host(of: "https://192.168.0.1/") == nil
+          && Favicon.host(of: "https://printer.local/") == nil && Favicon.host(of: "mailto:a@b.com") == nil
+          && Favicon.host(of: "https://[::1]/") == nil)
+    let pageURL = URL(string: "https://example.com/docs/page")!
+    check("site icons: where a page says its icon is",
+          Favicon.iconURL(inHTML: "<head><LINK REL='shortcut icon' HREF='/static/fav.png'></head>", page: pageURL)?.absoluteString == "https://example.com/static/fav.png"
+          && Favicon.iconURL(inHTML: "<link rel=\"icon\" type=\"image/svg+xml\" href=\"a.svg\"><link rel=apple-touch-icon href=//cdn.example.com/t.png>", page: pageURL)?.absoluteString == "https://cdn.example.com/t.png"
+          && Favicon.iconURL(inHTML: "<link rel=\"icon\" href=\"http://insecure.com/i.ico\">", page: pageURL) == nil
+          && Favicon.iconURL(inHTML: "<link rel=\"stylesheet\" href=\"s.css\">", page: pageURL) == nil)
+    check("project badges: initials and a steady color",
+          ClientText.projectInitials("webview-app") == "WA" && ClientText.projectInitials("sitioPublico") == "SP"
+          && ClientText.projectInitials("charness") == "CH" && ClientText.projectInitials("cda2") == "CD"
+          && ClientText.projectInitials("my_cool project") == "MC" && ClientText.projectInitials("x") == "X"
+          && ClientText.projectInitials("") == ""
+          && ClientText.projectColorIndex("charness", count: 6) == ClientText.projectColorIndex("charness", count: 6)
+          && (0..<6).contains(ClientText.projectColorIndex("webview-app", count: 6)))
+    do {
+        let root = tempDir()
+        let repo = root.appendingPathComponent("repo"), sub = repo.appendingPathComponent("apps/web")
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        func head(_ text: String) { try? text.write(to: repo.appendingPathComponent(".git/HEAD"), atomically: true, encoding: .utf8) }
+        head("ref: refs/heads/feature/x\n")
+        let onBranch = GitHead.branch(atFolder: repo.path) == "feature/x" && GitHead.branch(atFolder: sub.path) == "feature/x"
+        head("0123456789abcdef0123456789abcdef01234567\n")
+        let detached = GitHead.branch(atFolder: repo.path) == nil
+        let wt = root.appendingPathComponent("worktree"), wtGit = root.appendingPathComponent("gitdirs/wt")
+        try? fm.createDirectory(at: wt, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: wtGit, withIntermediateDirectories: true)
+        try? "gitdir: ../gitdirs/wt\n".write(to: wt.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try? "ref: refs/heads/hotfix\n".write(to: wtGit.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        let plain = root.appendingPathComponent("plain")
+        try? fm.createDirectory(at: plain, withIntermediateDirectories: true)
+        check("git branch from HEAD: the branch, also from a subfolder; nothing when detached",
+              onBranch && detached)
+        check("git branch from HEAD: a worktree (.git file); nothing outside a repository",
+              GitHead.branch(atFolder: wt.path) == "hotfix" && GitHead.branch(atFolder: plain.path) == nil)
+    }
+    check("the notification when a turn finishes",
+          ClientText.finishedNotice(threadTitle: "Fix login", projectName: "webview-app") == ("Fix login", "Claude finished in webview-app.")
+          && ClientText.finishedNotice(threadTitle: "  ", projectName: "") == ("Charness", "Claude finished."))
     check("menu descriptions wrap at spaces",
           ClientText.wrap("aaa bbb ccc", width: 7) == "aaa bbb\nccc" && ClientText.wrap("abcdefghij k", width: 4) == "abcdefghij\nk"
           && ClientText.wrap("", width: 5) == "" && ClientText.wrap(ClientText.modeHint("commands"), width: 44).split(separator: "\n").allSatisfy { $0.count <= 44 })

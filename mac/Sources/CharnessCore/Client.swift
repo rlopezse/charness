@@ -492,6 +492,40 @@ public enum ClientText {
         }
     }
 
+    /// The two letters on a project's badge in the sidebar: the first letters of its first two words
+    /// ("webview-app" → "WA", "sitioPublico" → "SP"), or its first two letters ("charness" → "CH").
+    public static func projectInitials(_ name: String) -> String {
+        var words: [String] = []
+        var word = ""
+        for ch in name {
+            let boundary = ch == "-" || ch == "_" || ch == " " || ch == "."
+            if boundary || (ch.isUppercase && !word.isEmpty && !(word.last?.isUppercase ?? false)) {
+                if !word.isEmpty { words.append(word) }
+                word = boundary ? "" : String(ch)
+            } else {
+                word.append(ch)
+            }
+        }
+        if !word.isEmpty { words.append(word) }
+        let letters = words.filter { $0.first?.isLetter == true || $0.first?.isNumber == true }
+        if letters.count >= 2 { return (String(letters[0].prefix(1)) + String(letters[1].prefix(1))).uppercased() }
+        let only = letters.first ?? name
+        return String(only.prefix(2)).uppercased()
+    }
+
+    /// Which of the badge colors a project gets: the same one every time for the same name.
+    public static func projectColorIndex(_ name: String, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return Int(name.unicodeScalars.reduce(UInt32(0)) { ($0 &* 31) &+ $1.value } % UInt32(count))
+    }
+
+    /// The notification when Claude finishes a turn: the thread's title, and where.
+    public static func finishedNotice(threadTitle: String, projectName: String) -> (title: String, body: String) {
+        let title = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (title.isEmpty ? "Charness" : title,
+                projectName.isEmpty ? "Claude finished." : "Claude finished in \(projectName).")
+    }
+
     /// The mode's name as the bar under the message box shows it; the menu shows the full label.
     public static func modeShort(_ mode: String) -> String {
         switch mode {

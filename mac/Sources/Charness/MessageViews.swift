@@ -536,6 +536,11 @@ struct ConversationView: View {
     @State private var stick = true
     @State private var lastHeight: CGFloat = 0
     @State private var lastTop: CGFloat = 0
+    /// After you send a message: it's kept at the top (as in the Claude app) and the reply grows below it, with
+    /// room under it so it can get to the top, and the view doesn't follow the bottom. Ends with another thread.
+    @State private var pinned = false
+    /// Your message was sent but hasn't shown up yet; when it does, it's scrolled to the top.
+    @State private var pendingTop = false
 
     var body: some View {
         let s = model.s
@@ -573,7 +578,7 @@ struct ConversationView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        content
+                        content(outer.size.height)
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .background(GeometryReader { g in
@@ -597,8 +602,25 @@ struct ConversationView: View {
                     if fromBottom < 80 { stick = true }          // back at the bottom: follow again
                     lastTop = m.top
                     lastHeight = m.height
-                    // new content while following (an answer streaming in, a tool card, the activity): keep up
-                    if grew && stick { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    // new content while following (an answer streaming in, a tool card, the activity): keep up;
+                    // but not after you sent a message: then it stays at the top and you read the reply downwards
+                    if grew && stick && !pinned { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
+                }
+                .onChange(of: model.sentRequest) { _, _ in
+                    pinned = true
+                    pendingTop = true
+                    stick = false
+                }
+                .onChange(of: model.s.current?.messages.count ?? 0) { _, _ in
+                    guard pendingTop, model.s.current?.messages.last?.objectValue?["role"]?.stringValue == "user" else { return }
+                    pendingTop = false
+                    DispatchQueue.main.async { withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("turnTop", anchor: .top) } }
+                    // and again once the room below it has been laid out
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("turnTop", anchor: .top) } }
+                }
+                .onChange(of: model.s.current?.thread.id) { _, _ in
+                    pinned = false
+                    pendingTop = false
                 }
                 .onChange(of: model.scrollRequest) { _, _ in
                     stick = true
@@ -611,7 +633,9 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder private var content: some View {
+    /// The messages; after you've sent one here, your latest message and everything after it are a block at least
+    /// as tall as the view (`height`), so that message can sit at the top with the reply growing below it.
+    @ViewBuilder private func content(_ height: CGFloat) -> some View {
         let s = model.s
         if let cur = s.current {
             let busy = s.busy.contains(cur.thread.id)
@@ -619,17 +643,33 @@ struct ConversationView: View {
             // while Claude writes its reply, the reply's own header says what it's doing (its steps folded under
             // it); the separate activity line only shows before the reply has started
             let replying = busy && last >= 0 && cur.messages[last].objectValue?["role"]?.stringValue == "assistant"
-            ForEach(Array(cur.messages.enumerated()), id: \.offset) { i, m in
+            let live = replying ? liveStatus(cur.messages, s.activity[cur.thread.id]) : nil
+            let lastAsked = cur.messages.lastIndex { $0.objectValue?["role"]?.stringValue == "user" } ?? cur.messages.count
+            let split = pinned ? lastAsked : cur.messages.count
+            let all = Array(cur.messages.enumerated())
+            ForEach(all.prefix(split), id: \.offset) { i, m in
                 MessageRow(message: m, openTools: model.openTools, toggleTool: { model.toggleTool($0) },
-                           live: replying && i == last ? liveStatus(cur.messages, s.activity[cur.thread.id]) : nil)
+                           live: i == last ? live : nil)
                     .equatable()
             }
-            if busy && !replying {
-                ActivityView(activity: s.activity[cur.thread.id])
+            VStack(alignment: .leading, spacing: 0) {
+                // where "your message at the top" scrolls to: a little room above the message
+                Color.clear.frame(height: pinned ? 16 : 0).id("turnTop")
+                VStack(alignment: .leading, spacing: 24) {
+                    ForEach(all.dropFirst(split), id: \.offset) { i, m in
+                        MessageRow(message: m, openTools: model.openTools, toggleTool: { model.toggleTool($0) },
+                                   live: i == last ? live : nil)
+                            .equatable()
+                    }
+                    if busy && !replying {
+                        ActivityView(activity: s.activity[cur.thread.id])
+                    }
+                    ForEach(s.currentPerms, id: \.id) { p in
+                        PermissionCard(perm: p) { model.answer(p, allow: $0) }
+                    }
+                }
             }
-            ForEach(s.currentPerms, id: \.id) { p in
-                PermissionCard(perm: p) { model.answer(p, allow: $0) }
-            }
+            .frame(minHeight: pinned ? max(0, height - 40) : 0, alignment: .top)
         }
     }
 

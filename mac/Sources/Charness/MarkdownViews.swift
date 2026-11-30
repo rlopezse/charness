@@ -54,6 +54,12 @@ struct RichStyle {
 }
 
 enum MDText {
+    /// How links look in the text views: blue, and the pointing hand over them. The dotted underline shows only
+    /// while the pointer is on the link (LinkHoverTextView).
+    static var linkLook: [NSAttributedString.Key: Any] {
+        [.foregroundColor: Theme.nsLink, .cursor: NSCursor.pointingHand]
+    }
+
     /// Styled runs for SwiftUI's Text: bold / italic / strike-through as presentation intents, inline code in
     /// monospace on a light tint (85% of the text size), links as links.
     static func attributed(_ xs: [MDInline], _ intent: InlinePresentationIntent = [], size: CGFloat) -> AttributedString {
@@ -167,7 +173,7 @@ struct LinkText: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSTextView {
-        let tv = NSTextView(frame: .zero)
+        let tv = LinkHoverTextView(usingTextLayoutManager: false)
         tv.isEditable = false
         tv.isSelectable = true
         tv.isRichText = true
@@ -177,9 +183,8 @@ struct LinkText: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = true
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = false
-        // links: blue and not underlined (as in T3 Code), and the plain arrow instead of AppKit's pointing hand
-        // (a click still opens them in the default browser)
-        tv.linkTextAttributes = [.foregroundColor: Theme.nsLink, .cursor: NSCursor.arrow]
+        // links: blue, the pointing hand, a dotted underline while hovered; a click opens them in the browser
+        tv.linkTextAttributes = MDText.linkLook
         tv.textStorage?.setAttributedString(spaced)
         return tv
     }
@@ -262,17 +267,26 @@ struct MDBlockView: View {
 struct FlowText: NSViewRepresentable {
     let blocks: [MDBlock]
     var user = false
+    /// Site icons before links: when one this text waits for arrives, it's drawn again.
+    @ObservedObject private var icons = FaviconStore.shared
+
+    init(blocks: [MDBlock], user: Bool = false) {
+        self.blocks = blocks
+        self.user = user
+    }
 
     final class Coordinator {
         var blocks: [MDBlock]?
         var user = false
+        /// Sites whose icons weren't here yet when the text was built.
+        var waiting: Set<String> = []
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSTextView {
         // TextKit 1: quotes are drawn with NSTextBlock, which TextKit 2 doesn't support
-        let tv = NSTextView(usingTextLayoutManager: false)
+        let tv = LinkHoverTextView(usingTextLayoutManager: false)
         tv.textContainer?.replaceLayoutManager(InlineCodeLayoutManager())
         tv.isEditable = false
         tv.isSelectable = true
@@ -283,7 +297,7 @@ struct FlowText: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = true
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = false
-        tv.linkTextAttributes = [.foregroundColor: Theme.nsLink, .cursor: NSCursor.arrow]
+        tv.linkTextAttributes = MDText.linkLook
         load(tv, context.coordinator)
         return tv
     }
@@ -292,10 +306,13 @@ struct FlowText: NSViewRepresentable {
 
     /// Sets the text only when it changed, so redraws don't clear what you selected.
     private func load(_ tv: NSTextView, _ c: Coordinator) {
-        guard c.blocks != blocks || c.user != user else { return }
+        let iconArrived = c.waiting.contains { icons.has($0) }
+        guard c.blocks != blocks || c.user != user || iconArrived else { return }
         c.blocks = blocks
         c.user = user
-        tv.textStorage?.setAttributedString(MDFlow.build(blocks, user: user))
+        var waiting: Set<String> = []
+        tv.textStorage?.setAttributedString(MDFlow.build(blocks, user: user, waiting: &waiting))
+        c.waiting = waiting
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: NSTextView, context: Context) -> CGSize? {
@@ -322,6 +339,62 @@ struct FlowText: NSViewRepresentable {
     }
 }
 
+/// A read-only text view that underlines a link (dotted) while the pointer is on it, the whole link at once.
+final class LinkHoverTextView: NSTextView {
+    private var hovered: NSRange?
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        setHovered(link(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        setHovered(nil)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        hovered = nil
+    }
+
+    /// The whole link under a point, if the point is on its text (not just on the same line).
+    private func link(at p: NSPoint) -> NSRange? {
+        guard let lm = layoutManager, let tc = textContainer, let ts = textStorage, ts.length > 0 else { return nil }
+        let q = NSPoint(x: p.x - textContainerOrigin.x, y: p.y - textContainerOrigin.y)
+        let g = lm.glyphIndex(for: q, in: tc, fractionOfDistanceThroughGlyph: nil)
+        guard lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tc).contains(q) else { return nil }
+        let i = lm.characterIndexForGlyph(at: g)
+        guard i < ts.length else { return nil }
+        var r = NSRange(location: 0, length: 0)
+        guard ts.attribute(.link, at: i, longestEffectiveRange: &r, in: NSRange(location: 0, length: ts.length)) != nil else { return nil }
+        return r
+    }
+
+    private func setHovered(_ r: NSRange?) {
+        guard r != hovered, let lm = layoutManager, let length = textStorage?.length else { return }
+        if let old = hovered, NSMaxRange(old) <= length {
+            lm.removeTemporaryAttribute(.underlineStyle, forCharacterRange: old)
+            lm.removeTemporaryAttribute(.underlineColor, forCharacterRange: old)
+        }
+        if let r {
+            lm.addTemporaryAttributes([.underlineStyle: NSUnderlineStyle([.single, .patternDot]).rawValue,
+                                       .underlineColor: Theme.nsLink.withAlphaComponent(0.7)], forCharacterRange: r)
+        }
+        hovered = r
+    }
+}
+
 extension NSAttributedString.Key {
     /// Marks `inline code` in FlowText; InlineCodeLayoutManager draws its box.
     static let inlineCode = NSAttributedString.Key("CharnessInlineCode")
@@ -330,8 +403,10 @@ extension NSAttributedString.Key {
 /// Draws the light rounded box behind `inline code`, as tall as the code's letters (not the whole line, as AppKit's
 /// background color would be) and a little wider, one box per line when a span wraps.
 final class InlineCodeLayoutManager: NSLayoutManager {
-    /// The space kept after a span and before it (as kerning); half of it is the box's padding.
-    static let room: CGFloat = 4
+    /// The box's padding left and right of the code.
+    static let padding: CGFloat = 3
+    /// The space kept after a span and before it (as kerning): the padding, and a little air outside the box.
+    static let room: CGFloat = padding + 2
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -348,10 +423,11 @@ final class InlineCodeLayoutManager: NSLayoutManager {
                 let baseline = lineRect.minY + self.location(forGlyphAt: part.location).y
                 box.origin.y = baseline - font.ascender - 1.5
                 box.size.height = font.ascender - font.descender + 3
-                // the span's width includes the room kept after it: shift left by half of it
-                let half = InlineCodeLayoutManager.room / 2
-                box.origin.x -= half
-                box.size.width -= half
+                // the span's width includes the room kept after its last character (when it ends on this line)
+                let pad = InlineCodeLayoutManager.padding
+                let endsHere = NSMaxRange(part) == NSMaxRange(glyphs)
+                box.origin.x -= pad
+                box.size.width += 2 * pad - (endsHere ? InlineCodeLayoutManager.room : 0)
                 if box.minX < 0 { box.size.width += box.minX; box.origin.x = 0 }   // code at the start of a line: no room to its left
                 box = box.offsetBy(dx: origin.x, dy: origin.y)
                 NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
@@ -361,6 +437,7 @@ final class InlineCodeLayoutManager: NSLayoutManager {
 }
 
 /// Builds FlowText's text: the same sizes, colors and spacing as T3 Code's chat (Theme), as paragraph styles.
+@MainActor
 enum MDFlow {
     struct Segment {
         var flow: Bool
@@ -393,6 +470,12 @@ enum MDFlow {
     }
 
     static func build(_ blocks: [MDBlock], user: Bool) -> NSAttributedString {
+        var waiting: Set<String> = []
+        return build(blocks, user: user, waiting: &waiting)
+    }
+
+    /// `waiting`: the sites whose icons weren't here yet (they're being fetched).
+    static func build(_ blocks: [MDBlock], user: Bool, waiting: inout Set<String>) -> NSAttributedString {
         let out = NSMutableAttributedString()
         add(blocks, user: user, quotes: [], leading: 0, into: out)
         // Inline code: AppKit's own background would fill the whole line height (line spacing included), so the
@@ -414,7 +497,33 @@ enum MDFlow {
                 out.addAttribute(.kern, value: InlineCodeLayoutManager.room, range: NSRange(location: r.location - 1, length: 1))
             }
         }
+        addSiteIcons(out, waiting: &waiting)
         return out
+    }
+
+    /// The linked site's icon before each https link, as T3 Code shows them, once FaviconStore has it.
+    private static func addSiteIcons(_ out: NSMutableAttributedString, waiting: inout Set<String>) {
+        var links: [(NSRange, String)] = []
+        out.enumerateAttribute(.link, in: NSRange(location: 0, length: out.length)) { v, r, _ in
+            let s = (v as? URL)?.absoluteString ?? (v as? String)
+            if let s, let host = Favicon.host(of: s) { links.append((r, host)) }
+        }
+        for (r, host) in links.reversed() {   // from the end, so earlier ranges stay put
+            guard let img = FaviconStore.shared.image(for: host) else {
+                waiting.insert(host)
+                continue
+            }
+            let attrs = out.attributes(at: r.location, effectiveRange: nil).filter { $0.key == .font || $0.key == .paragraphStyle }
+            let font = attrs[.font] as? NSFont ?? NSFont.systemFont(ofSize: Theme.replySize)
+            let side = round(font.pointSize)
+            let attachment = NSTextAttachment()
+            attachment.image = img
+            attachment.bounds = CGRect(x: 0, y: round((font.capHeight - side) / 2), width: side, height: side)
+            let icon = NSMutableAttributedString(attachment: attachment)
+            icon.append(NSAttributedString(string: "\u{2009}"))   // a thin space between the icon and the link
+            icon.addAttributes(attrs, range: NSRange(location: 0, length: icon.length))
+            out.insert(icon, at: r.location)
+        }
     }
 
     /// How one block's paragraphs are laid out: room above the block, line spacing, indents (a list item's text

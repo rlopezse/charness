@@ -68,6 +68,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var launched = false
     @Published var drawer: DrawerTab?
     @Published var collapsed = Set<String>()
+    /// Each project's git branch ("main", "detached at 1a2b3c4"); no entry for a folder that isn't a repository.
+    @Published private(set) var branches: [String: String] = [:]
     /// The thread highlighted in the sidebar; set at once on a click, before the thread has loaded.
     @Published var selection: String?
     /// The live feed has connected at least once (so a drop shows "Reconnecting…", the first connect doesn't).
@@ -82,12 +84,47 @@ final class AppModel: ObservableObject {
     @Published private(set) var contentVersion = 0
     /// Bumped to jump to the bottom whatever the scroll position (opening a thread, a new approval card).
     @Published private(set) var scrollRequest = 0
+    /// Bumped when you send a message: the conversation puts it at the top and lets the reply grow below it.
+    @Published private(set) var sentRequest = 0
     /// Bumped to put the cursor in the message box.
     @Published private(set) var focusRequest = 0
 
     init(port: Int, token: String) {
         api = APIClient(port: port)
         self.token = token
+        // "Claude finished" notifications; clicking one opens its thread
+        Notifier.shared.setUp()
+        Notifier.shared.onOpen = { [weak self] id in self?.openThread(id) }
+        // back in Charness: you may have switched branch in a terminal meanwhile
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshBranches() }
+        }
+    }
+
+    /// A notification for each turn that ended in a thread you aren't looking at (Charness in the background, or
+    /// another thread open).
+    private func notifyFinished(_ threadIds: [String]) {
+        for id in threadIds {
+            if NSApp.isActive && s.current?.thread.id == id { continue }
+            let thread = s.threads.first { $0.id == id }
+            let project = s.projects.first { $0.id == thread?.projectId }
+            let notice = ClientText.finishedNotice(threadTitle: thread?.title ?? "", projectName: project?.name ?? "")
+            Notifier.shared.post(threadId: id, title: notice.title, body: notice.body)
+        }
+    }
+
+    /// Asks for every project's git branch, in one request: at start and whenever the projects change, when
+    /// Charness comes back to the front, and when a turn ends (Claude may have switched branch).
+    func refreshBranches() {
+        let api = self.api
+        background({ try api.request("GET", "/api/branches") }, failed: { _ in }) { [weak self] v in
+            guard let self else { return }
+            var next: [String: String] = [:]
+            for (id, b) in (v.objectValue?["branches"]?.objectValue ?? JSONObject()).entries {
+                if let b = b.stringValue { next[id] = b }
+            }
+            if next != branches { branches = next }
+        }
     }
 
     // MARK: running work off the main thread
@@ -139,6 +176,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             s.applyState(state)
             ready = true
+            refreshBranches()
             let last = UserDefaults.standard.string(forKey: "CharnessLastThread")
             let pick = s.threads.first { $0.id == last } ?? s.threads.max { $0.updatedAt < $1.updatedAt }
             if let pick { openThread(pick.id, then: { [weak self] in self?.launched = true }) } else { launched = true }
@@ -188,6 +226,8 @@ final class AppModel: ObservableObject {
         var changed = false
         var jump = false
         var refresh = false
+        var endedTurn = false
+        var finished: [String] = []
         var next = s
         for ev in events {
             let o = ev.objectValue ?? JSONObject()
@@ -196,11 +236,17 @@ final class AppModel: ObservableObject {
             if let openId, threadId == openId { changed = true }
             if o["type"] == "perm", threadId == openId { jump = true }
             if o["type"] == "perm_done" { changed = true }
+            if o["type"] == "busy", o["busy"] == false {
+                endedTurn = true                                  // Claude may have switched branch
+                if let threadId { finished.append(threadId) }
+            }
         }
         s = next
         if changed { contentVersion += 1 }
         if jump { scrollRequest += 1 }
         if refresh { refreshState() }
+        if endedTurn { refreshBranches() }
+        notifyFinished(finished)
     }
 
     // MARK: data flow (app.js)
@@ -212,6 +258,7 @@ final class AppModel: ObservableObject {
             let before = s.current?.thread.id
             s.applyState(v)
             if before != nil && s.current == nil { contentVersion += 1; selection = nil }
+            refreshBranches()
         }
     }
 
@@ -358,7 +405,7 @@ final class AppModel: ObservableObject {
     func compact() {
         guard canCompact, let tid = s.current?.thread.id else { return }
         let api = self.api
-        scrollRequest += 1
+        sentRequest += 1
         background({ try api.request("POST", "/api/threads/\(tid)/send", ["text": "/compact"]) },
                    failed: { [weak self] e in self?.showToast("\(e)") }) { _ in }
     }
@@ -375,7 +422,7 @@ final class AppModel: ObservableObject {
         guard !text.isEmpty || !files.isEmpty else { return }
         draft = ""
         attachments = []
-        scrollRequest += 1
+        sentRequest += 1
         if !files.isEmpty { uploading = "Uploading 1/\(files.count)…" }
         let model = self
         background({ () async throws -> Void in
