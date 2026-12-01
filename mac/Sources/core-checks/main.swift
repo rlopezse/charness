@@ -897,9 +897,44 @@ do {
         check("git branch from HEAD: a worktree (.git file); nothing outside a repository",
               GitHead.branch(atFolder: wt.path) == "hotfix" && GitHead.branch(atFolder: plain.path) == nil)
     }
+    check("messages are tidied into one line: tabs, line breaks and extra spaces, at the ends and in the middle",
+          ClientText.tidyMessage("  fix\tthe   login\n\n  page  ") == "fix the login page"
+          && ClientText.tidyMessage("a\r\nb") == "a b" && ClientText.tidyMessage(" \t\n ") == "")
+    check("…but code between ``` fences is kept exactly as typed",
+          ClientText.tidyMessage("look  at\n```python\ndef f():\n    return  1\n```\nplease   fix") == "look at\n```python\ndef f():\n    return  1\n```\nplease fix"
+          && ClientText.tidyMessage("x\n```\n  keep   me") == "x\n```\n  keep   me")
+    check("a thread's title from its first message: short ones whole, long ones cut at a word",
+          ClientText.titleFromMessage("  fix the   login page ") == "fix the login page"
+          && ClientText.titleFromMessage("please review the authentication flow in the webview app and tell me what breaks") == "please review the authentication flow in the…"
+          && ClientText.titleFromMessage("look at this:\n```js\nconst x = 1\n```\nwhy") == "look at this: why")
+    check("…but no title from a command or a message without words",
+          ClientText.titleFromMessage("/compact") == nil && ClientText.titleFromMessage("  ") == nil
+          && ClientText.titleFromMessage("```\nonly code\n```") == nil)
+    check("the notification when Claude asks for approval",
+          ClientText.approvalNotice(threadTitle: "Fix login", projectName: "webview-app", tool: "Bash",
+                                    input: ["command": "rm -rf build", "description": "Delete the build folder"])
+              == ("Fix login", "Claude needs your approval in webview-app: Delete the build folder")
+          && ClientText.approvalNotice(threadTitle: "", projectName: "", tool: "Edit", input: ["file_path": "/a/main.swift"])
+              == ("Charness", "Claude needs your approval: /a/main.swift"))
+    check("next / previous thread: in the sidebar's order, wrapping around",
+          ClientText.adjacentThread(in: ["a", "b", "c"], from: "a", step: 1) == "b"
+          && ClientText.adjacentThread(in: ["a", "b", "c"], from: "c", step: 1) == "a"
+          && ClientText.adjacentThread(in: ["a", "b", "c"], from: "a", step: -1) == "c"
+          && ClientText.adjacentThread(in: ["a", "b", "c"], from: nil, step: -1) == "c"
+          && ClientText.adjacentThread(in: ["a"], from: "a", step: 1) == "a"
+          && ClientText.adjacentThread(in: [], from: "a", step: 1) == nil)
     check("the notification when a turn finishes",
           ClientText.finishedNotice(threadTitle: "Fix login", projectName: "webview-app") == ("Fix login", "Claude finished in webview-app.")
           && ClientText.finishedNotice(threadTitle: "  ", projectName: "") == ("Charness", "Claude finished."))
+    do {
+        var t = ChatThread(id: "t", projectId: "p", title: "x", model: "m", mode: "edits", now: 1)
+        let before = JSONValue.object(t.raw).jsonString()
+        t.archived = true
+        let stored = t.raw["archived"] == true
+        t.archived = false
+        check("archived: stored only while true, so other threads are saved as before",
+              stored && !t.archived && JSONValue.object(t.raw).jsonString() == before)
+    }
     check("menu descriptions wrap at spaces",
           ClientText.wrap("aaa bbb ccc", width: 7) == "aaa bbb\nccc" && ClientText.wrap("abcdefghij k", width: 4) == "abcdefghij\nk"
           && ClientText.wrap("", width: 5) == "" && ClientText.wrap(ClientText.modeHint("commands"), width: 44).split(separator: "\n").allSatisfy { $0.count <= 44 })
@@ -1006,6 +1041,8 @@ do {
     check("a message is accepted (202)", call("POST", "/api/threads/\(t)/send", ["text": "hello there"]).status == 202)
     let perm = waitFor { firstPerm() }
     check("Bash permission request raised", perm?["tool"] == "Bash")
+    check("the first message names a new thread", thread(t)["thread"]?.objectValue?["title"] == "hello there"
+          || thread(t)["title"] == "hello there")
     let live = thread(t)["activity"]?.objectValue
     check("live activity: \"waiting for approval\" with the step running",
           live?["now"]?.stringValue?.hasPrefix("Waiting for your approval: Bash") == true
@@ -1034,10 +1071,23 @@ do {
 
     _ = call("POST", "/api/threads/\(t)/send", ["text": "edit something"])
     let perm2 = waitFor { firstPerm() }
+    check("…and only the first: later messages leave the title alone",
+          thread(t)["thread"]?.objectValue?["title"] == "hello there" || thread(t)["title"] == "hello there")
     _ = call("POST", "/api/permissions/\(perm2?["id"]?.stringValue ?? "")", ["allow": false])
     let done2 = waitFor(10) { idle(t, atLeast: 4) }
     check("denied tool is marked denied and Claude is told",
           perm2?["tool"] == "Edit" && blocks(messages(done2).last).first { $0["type"] == "tool" }?["status"] == "denied")
+
+    func threadInfo(_ id: String) -> JSONObject { thread(id)["thread"]?.objectValue ?? JSONObject() }
+    _ = call("PATCH", "/api/threads/\(t)", ["archived": true])
+    var archivedState = ClientState()
+    archivedState.applyState(call("GET", "/api/state").json)
+    check("archiving a thread: kept, but out of its project's list and in its Archived",
+          threadInfo(t)["archived"] == true && !archivedState.threads(of: p).contains { $0.id == t }
+          && archivedState.archivedThreads(of: p).map(\.id) == [t])
+    _ = call("PATCH", "/api/threads/\(t)", ["archived": false])
+    check("restoring it", threadInfo(t)["archived"] == nil)
+    _ = call("PATCH", "/api/threads/\(t)", ["archived": true])
 
     _ = call("PATCH", "/api/threads/\(t)", ["mode": "plan"])
     check("\"full access\" mode is refused unless explicitly enabled", call("PATCH", "/api/threads/\(t)", ["mode": "full"]).status == 400)
@@ -1047,6 +1097,7 @@ do {
     let before = messages(thread(t)).count
     _ = call("POST", "/api/threads/\(t)/send", ["text": "hello there"])
     let doneCmd = waitFor(10) { idle(t, atLeast: before + 2) }
+    check("a message in an archived thread brings it back", threadInfo(t)["archived"] == nil)
     check("\"auto-accept edits & commands\": a command runs without asking",
           blocks(messages(doneCmd).last).first { $0["type"] == "tool" }?["status"] == "ok"
           && frames.all.filter { $0["type"] == "perm" }.count == permsBefore)

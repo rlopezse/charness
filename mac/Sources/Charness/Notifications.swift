@@ -1,10 +1,10 @@
-// macOS notifications: "Claude finished" when a turn ends while you aren't looking at that thread (Charness in the
-// background, or another thread open). Clicking one brings Charness to the front with the thread open. macOS asks
+// macOS notifications: "Claude finished" when a turn ends, and "Claude needs your approval" when it stops to ask,
+// while you aren't looking at that thread (Charness in the background, or another thread open). Clicking one brings Charness to the front with the thread open. macOS asks
 // once for permission; after that it's in System Settings ▸ Notifications. The text is CharnessCore's
 // ClientText.finishedNotice.
 
 import AppKit
-import UserNotifications
+@preconcurrency import UserNotifications   // its callbacks aren't marked Sendable yet; only warnings otherwise
 
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {

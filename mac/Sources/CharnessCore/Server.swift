@@ -584,6 +584,7 @@ public final class CharnessServer: @unchecked Sendable {
                         if models.contains(where: { $0.objectValue?["id"]?.stringValue == model }) { t.model = model }
                         else { failure = Fail(code: 400, message: "unknown model") }
                     }
+                    if case .bool(let archived)? = b["archived"] { t.archived = archived }
                     if failure == nil, case .string(let mode)? = b["mode"] {
                         if modes.contains(where: { $0.id == mode }) { t.mode = mode } else { failure = Fail(code: 400, message: "unknown mode") }
                     }
@@ -624,7 +625,23 @@ public final class CharnessServer: @unchecked Sendable {
                 return try q.sync {
                     if runs[id] != nil { throw Fail(code: 409, message: "Already running") }
                     guard store.state.projects.contains(where: { $0.id == thread.projectId }) else { throw Fail(code: 400, message: "project missing") }
-                    let current = store.state.threads.first { $0.id == id } ?? thread
+                    var current = store.state.threads.first { $0.id == id } ?? thread
+                    // a thread still called "New thread" is named after this message (ClientText.titleFromMessage),
+                    // and an archived one comes back to its project's list
+                    var changed = false
+                    if current.title == "New thread", let title = ClientText.titleFromMessage(text) {
+                        current.title = JS.prefix(title, 120)
+                        changed = true
+                    }
+                    if current.archived { current.archived = false; changed = true }
+                    if changed {
+                        let named = current
+                        try store.updateState { s in
+                            var threads = s.threads
+                            if let i = threads.firstIndex(where: { $0.id == id }) { threads[i] = named; s.threads = threads }
+                        }
+                        broadcast(["type": "state"])
+                    }
                     startRun(current, text: text, files: files.compactMap { $0 })   // progress arrives over the live feed
                     return (202, ["ok": true])
                 }

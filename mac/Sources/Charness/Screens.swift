@@ -52,6 +52,47 @@ struct SidebarView: View {
 
     var body: some View {
         List {
+            // the list's heading, lined up with the project badges; on its right, fold or unfold every project
+            let ids = Set(model.s.projects.map(\.id))
+            let anyOpen = !ids.isSubset(of: model.collapsed)
+            HStack(spacing: 4) {
+                Text("Projects")
+                    .font(Theme.font(12, weight: .semibold))
+                Spacer(minLength: 4)
+                Button { model.chooseProjectFolder() } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .handCursor()
+                .help("Add a project: choose a folder for Claude to work in (or drop one on the sidebar)")
+                if !ids.isEmpty {
+                    Button {
+                        var t = Transaction()
+                        t.disablesAnimations = true
+                        withTransaction(t) {
+                            if anyOpen { model.collapsed.formUnion(ids) } else { model.collapsed.subtract(ids) }
+                        }
+                    } label: {
+                        Image(systemName: anyOpen ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .handCursor()
+                    .help(anyOpen ? "Fold all projects" : "Unfold all projects")
+                }
+            }
+            .foregroundStyle(Theme.secondaryText)
+            .padding(.leading, 8)
+            .padding(.trailing, 8)
+            .padding(.top, 2)
+                .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             if model.ready && model.s.projects.isEmpty {
                 Text("No projects yet").foregroundStyle(Theme.secondaryText)
             }
@@ -59,7 +100,8 @@ struct SidebarView: View {
                 // a project and its threads are one block; the one holding the open thread is a white card
                 let threads = model.s.threads(of: p.id)
                 let open = !model.collapsed.contains(p.id)
-                let current = threads.contains { $0.id == model.selection }
+                let archived = model.s.archivedThreads(of: p.id)
+                let current = (threads + archived).contains { $0.id == model.selection }
                 VStack(alignment: .leading, spacing: 4) {
                     ProjectHeader(project: p, open: open, branch: model.branches[p.id],
                                   toggle: {
@@ -88,13 +130,35 @@ struct SidebarView: View {
                                 .padding(.vertical, 4)
                         }
                         ForEach(threads, id: \.id) { t in
-                            ThreadRow(model: model, thread: t, active: model.selection == t.id)
+                            ThreadRow(model: model, thread: t, active: model.selection == t.id,
+                                      onClose: { model.setArchived(t.id, true) })
                                 .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
                                 .contextMenu {
                                     Button("Rename…") { newTitle = t.title; renaming = t }
+                                    Button("Archive") { model.setArchived(t.id, true) }
                                     Divider()
                                     Button("Delete Thread…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
                                 }
+                        }
+                        // "Archived (N)": folded by default; opened, the archived threads, each to restore or delete
+                        if !archived.isEmpty {
+                            let showArchive = model.archiveOpen.contains(p.id)
+                            ArchivedHeader(count: archived.count, open: showArchive) {
+                                if showArchive { model.archiveOpen.remove(p.id) } else { model.archiveOpen.insert(p.id) }
+                            }
+                            if showArchive {
+                                ForEach(archived, id: \.id) { t in
+                                    ThreadRow(model: model, thread: t, active: model.selection == t.id, archived: true,
+                                              onRestore: { model.setArchived(t.id, false) },
+                                              onClose: { confirm = .thread(id: t.id, title: t.title) })
+                                        .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
+                                        .contextMenu {
+                                            Button("Restore") { model.setArchived(t.id, false) }
+                                            Divider()
+                                            Button("Delete Permanently…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
+                                        }
+                                }
+                            }
                         }
                     }
                 }
@@ -162,11 +226,7 @@ struct SidebarView: View {
         return VStack(spacing: 0) {
             Divider()
             HStack(spacing: 10) {
-                Button { model.chooseProjectFolder() } label: {
-                    Label("Add Project", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.borderless)
-                .help("Choose a folder for Claude to work in (or drop one on the sidebar)")
+                UserBadge()
                 Spacer()
                 Button { model.toggleDrawer(.network) } label: {
                     Image(systemName: !s.guardOn ? "shield.slash" : s.blockedCount > 0 ? "exclamationmark.shield" : "checkmark.shield")
@@ -219,6 +279,7 @@ struct ProjectHeader: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.secondaryText)
+            .handCursor()
             .help("New thread")
             .opacity(hovering ? 1 : 0)
             Image(systemName: "chevron.down")
@@ -229,9 +290,14 @@ struct ProjectHeader: View {
                 .opacity(hovering || !open ? 1 : 0)
         }
         .padding(.vertical, 3)
+        // the hover background reaches a little past the line's ends, without moving anything
+        .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? Theme.projectHover : Color.clear))
+        .padding(.horizontal, -6)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
         .onHover { hovering = $0 }
+        .handCursor()
     }
 
     /// The git branch, under the name (lined up with it, past the badge), while the project is open.
@@ -251,6 +317,50 @@ struct ProjectHeader: View {
             .help("Git branch")
         }
     }
+}
+
+/// You, at the foot of the sidebar: your initial in a gray circle and your first name, from your Mac account
+/// (System Settings ▸ Users & Groups).
+struct UserBadge: View {
+    private static let name: String = {
+        let full = NSFullUserName().trimmingCharacters(in: .whitespaces)
+        return full.isEmpty ? NSUserName() : full
+    }()
+
+    var body: some View {
+        let first = Self.name.split(separator: " ").first.map(String.init) ?? Self.name
+        HStack(spacing: 8) {
+            Text(String(first.prefix(1)).uppercased())
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Theme.selection))
+            Text(first)
+                .font(Theme.font(Theme.sidebarSize))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+        .help(Self.name)
+    }
+}
+
+/// The pointing hand while the pointer is over a view, for what's clickable in the sidebar. Pushed and popped in
+/// pairs (also if the view goes away under the pointer), so nested ones (a button in a clickable row) work.
+struct HandCursor: ViewModifier {
+    @State private var pushed = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                if inside && !pushed { NSCursor.pointingHand.push(); pushed = true }
+                else if !inside && pushed { NSCursor.pop(); pushed = false }
+            }
+            .onDisappear { if pushed { NSCursor.pop(); pushed = false } }
+    }
+}
+
+extension View {
+    func handCursor() -> some View { modifier(HandCursor()) }
 }
 
 /// A project's two letters on a soft color, as the Claude app marks folders.
@@ -273,6 +383,12 @@ struct ThreadRow: View {
     @ObservedObject var model: AppModel
     let thread: ChatThread
     let active: Bool
+    /// In a project's "Archived" list: its buttons are restore and delete (asking first) instead of ×.
+    var archived = false
+    var onRestore: (() -> Void)? = nil
+    /// The × on hover: archives the thread; for an archived one, the trash: asks to delete it for good.
+    let onClose: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         let needs = model.s.needsApproval(thread.id)
@@ -289,6 +405,10 @@ struct ThreadRow: View {
             } else if busy {
                 ProgressView().controlSize(.mini).help("Running")
             }
+            if hovering {
+                if let onRestore { rowButton("arrow.uturn.backward", "Restore thread", onRestore) }
+                rowButton(archived ? "trash" : "xmark", archived ? "Delete permanently…" : "Archive thread", onClose)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -296,8 +416,49 @@ struct ThreadRow: View {
             if active { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.threadActive) }
         }
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .handCursor()
         // the name starts 25 points in, as the project's name (past its 18-point badge and 7 of space): 17 + 8 padding
         .padding(.leading, 17)
+    }
+
+    private func rowButton(_ icon: String, _ help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.secondaryText)
+        .handCursor()
+        .help(help)
+    }
+}
+
+/// "Archived (3)" at the bottom of a project's threads: opens and closes the list of its archived threads.
+struct ArchivedHeader: View {
+    let count: Int
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "archivebox")
+                .font(.system(size: 10.5, weight: .medium))
+            Text("Archived (\(count))")
+                .font(Theme.font(Theme.sidebarSize - 1.5))
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .rotationEffect(.degrees(open ? 0 : -90))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.secondaryText)
+        .padding(.vertical, 5)
+        .padding(.leading, 25)   // lined up with the threads' names
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .handCursor()
     }
 }
 
@@ -305,6 +466,8 @@ struct ThreadRow: View {
 
 struct DetailView: View {
     @ObservedObject var model: AppModel
+    /// Files are being dragged over the conversation.
+    @State private var dropping = false
 
     var body: some View {
         let t = model.s.current?.thread
@@ -330,9 +493,28 @@ struct DetailView: View {
         // The header is drawn here, not by macOS: the window's own header background (and the line under it) started
         // a couple of points left of the divider. The chat's background goes up under the title, so the header starts
         // exactly where the chat does; Theme.header is its color, Theme.border the line under it.
+        .background { Theme.chat }   // the chat itself: white, below the header only
         .background(Theme.header.ignoresSafeArea(edges: .top))
         .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
         .toolbarBackground(.hidden, for: .windowToolbar)
+        // files dropped anywhere on the conversation are attached to the message
+        .dropDestination(for: URL.self) { urls, _ in
+            model.dropFiles(urls)
+        } isTargeted: { dropping = $0 && model.s.current != nil }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.secondaryText, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.chat.opacity(0.85)))
+                    .overlay {
+                        Label("Drop files to attach", systemImage: "paperclip")
+                            .font(Theme.font(15, weight: .medium))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
         .navigationTitle(t?.title ?? "Charness")
         .navigationSubtitle(subtitle)
         .toolbar {
@@ -669,6 +851,8 @@ struct ComposerTextView: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
         tv.string = text
+        // drops go to the conversation (dropped files become attachments), not into the text as file paths
+        tv.unregisterDraggedTypes()
         context.coordinator.textView = tv
         return scroll
     }
@@ -677,6 +861,7 @@ struct ComposerTextView: NSViewRepresentable {
         let c = context.coordinator
         c.parent = self
         guard let tv = scroll.documentView as? NSTextView else { return }
+        tv.unregisterDraggedTypes()   // AppKit registers them again when the text view changes (e.g. editable)
         if tv.string != text { tv.string = text }
         tv.isEditable = enabled
         tv.isSelectable = enabled

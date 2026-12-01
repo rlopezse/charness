@@ -326,6 +326,7 @@ public func toolTitle(_ name: String, _ input: JSONValue?) -> String {
 /// A permission prompt waiting for the user (the server's `perm` objects).
 public struct PendingPermission: Equatable {
     public let raw: JSONObject
+    public init(raw: JSONObject) { self.raw = raw }
     public var id: String { JS.string(raw["id"]) }
     public var threadId: String { JS.string(raw["threadId"]) }
     public var tool: String { JS.string(raw["tool"]) }
@@ -446,9 +447,18 @@ public struct ClientState {
     public var messages: [ChatMessage] { current?.messages.map(ChatMessage.init) ?? [] }
 
     /// Threads of a project, most recently updated first.
+    /// A project's threads, newest first; archived ones aren't among them (archivedThreads).
     public func threads(of projectId: String) -> [ChatThread] {
-        threads.filter { $0.projectId == projectId }.sorted { $0.updatedAt > $1.updatedAt }
+        threads.filter { $0.projectId == projectId && !$0.archived }.sorted { $0.updatedAt > $1.updatedAt }
     }
+
+    /// A project's archived threads, newest first.
+    public func archivedThreads(of projectId: String) -> [ChatThread] {
+        threads.filter { $0.projectId == projectId && $0.archived }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Every thread in the sidebar's order: projects top to bottom, each one's threads.
+    public var threadOrder: [String] { projects.flatMap { threads(of: $0.id).map(\.id) } }
 
     public func needsApproval(_ threadId: String) -> Bool { perms.contains { $0.threadId == threadId } }
 
@@ -517,6 +527,80 @@ public enum ClientText {
     public static func projectColorIndex(_ name: String, count: Int) -> Int {
         guard count > 0 else { return 0 }
         return Int(name.unicodeScalars.reduce(UInt32(0)) { ($0 &* 31) &+ $1.value } % UInt32(count))
+    }
+
+    /// A message as it's sent: tabs, line breaks and runs of spaces become one space, and the ends are trimmed,
+    /// so it's one line; except code between ``` fences, which is kept exactly as typed (its line breaks and
+    /// indentation matter), each block on its own lines.
+    public static func tidyMessage(_ text: String) -> String {
+        func oneLine(_ s: String) -> String {
+            s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\u{000B}" || $0 == "\u{000C}" })
+                .joined(separator: " ")
+        }
+        var pieces: [String] = []
+        var prose: [String] = []
+        var fence: [String]?
+        func flushProse() {
+            let line = oneLine(prose.joined(separator: " "))
+            if !line.isEmpty { pieces.append(line) }
+            prose = []
+        }
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if fence != nil {
+                fence!.append(line)
+                if trimmed.hasPrefix("```") { pieces.append(fence!.joined(separator: "\n")); fence = nil }
+            } else if trimmed.hasPrefix("```") {
+                flushProse()
+                fence = [trimmed]
+            } else {
+                prose.append(line)
+            }
+        }
+        if let open = fence { pieces.append(open.joined(separator: "\n")) }   // never closed: kept as typed
+        flushProse()
+        return pieces.joined(separator: "\n")
+    }
+
+    /// A new thread's title from its first message, as the Claude app names chats: the message's words outside code
+    /// blocks, on one line, up to about 50 characters (cut at a word, "…"). Nil for a command ("/compact") or a
+    /// message with no words: the thread keeps "New thread" until one comes.
+    public static func titleFromMessage(_ text: String) -> String? {
+        var prose: [String] = []
+        var inFence = false
+        for line in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle(); continue }
+            if !inFence { prose.append(line) }
+        }
+        let line = tidyMessage(prose.joined(separator: " "))
+        guard !line.isEmpty, !line.hasPrefix("/") else { return nil }
+        let limit = 50
+        guard line.count > limit else { return line }
+        var cut = String(line.prefix(limit))
+        if let space = cut.lastIndex(of: " "), cut.distance(from: cut.startIndex, to: space) >= 20 { cut = String(cut[..<space]) }
+        while let last = cut.last, ",.;:-–—".contains(last) || last == " " { cut.removeLast() }
+        return cut + "…"
+    }
+
+    /// The notification when Claude stops to ask for approval: the thread's title, where, and what it wants to do.
+    public static func approvalNotice(threadTitle: String, projectName: String, tool: String, input: JSONValue) -> (title: String, body: String) {
+        let title = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = input.objectValue.map { JS.string($0["description"]) } ?? ""
+        var what = tool == "Bash" && !description.isEmpty ? description : toolSummary(tool, input)
+        if what.isEmpty { what = tool }
+        if what.count > 90 { what = String(what.prefix(89)) + "…" }
+        let place = projectName.isEmpty ? "" : " in \(projectName)"
+        return (title.isEmpty ? "Charness" : title, "Claude needs your approval\(place): \(what)")
+    }
+
+    /// The thread `step` places from `current` in `order` (⌃Tab: +1, ⌃⇧Tab: -1), wrapping around at the ends; from
+    /// no thread (or one not in the list), the first going forward, the last going back.
+    public static func adjacentThread(in order: [String], from current: String?, step: Int) -> String? {
+        guard !order.isEmpty else { return nil }
+        guard let current, let i = order.firstIndex(of: current) else { return step >= 0 ? order.first : order.last }
+        let n = order.count
+        return order[((i + step) % n + n) % n]
     }
 
     /// The notification when Claude finishes a turn: the thread's title, and where.
