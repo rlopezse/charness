@@ -76,22 +76,16 @@ enum Startup {
     }
 }
 
-/// The launch screen: the app's icon, gently pulsing, until the first screen's data has loaded.
+/// The launch screen: the app's icon, still, until the first screen's data has loaded.
 struct SplashView: View {
-    @State private var pulse = false
-
     var body: some View {
+        // the app icon, still, until everything has loaded
         Image(nsImage: NSApp.applicationIconImage)
             .resizable()
             .interpolation(.high)
             .frame(width: 128, height: 128)
-            .scaleEffect(pulse ? 1.0 : 0.94)
-            .opacity(pulse ? 1.0 : 0.7)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.chat)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
-            }
             .accessibilityLabel("Starting Charness")
     }
 }
@@ -249,6 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func reloadPage(_ sender: Any?) { model?.resync() }
     @objc func newThread(_ sender: Any?) { model?.newThreadHere() }
+    @objc func nextThread(_ sender: Any?) { model?.selectAdjacentThread(1) }
+    @objc func previousThread(_ sender: Any?) { model?.selectAdjacentThread(-1) }
     @objc func addProject(_ sender: Any?) { model?.chooseProjectFolder() }
     @objc func toggleChanges(_ sender: Any?) { model?.toggleDrawer(.changes) }
     @objc func toggleNetwork(_ sender: Any?) { model?.toggleDrawer(.network) }
@@ -258,6 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch action {
         case #selector(newThread(_:)):
             return model != nil && !(model?.s.projects.isEmpty ?? true)
+        case #selector(nextThread(_:)), #selector(previousThread(_:)):
+            return (model?.s.threads.count ?? 0) > 1
         case #selector(addProject(_:)), #selector(toggleChanges(_:)), #selector(toggleNetwork(_:)), #selector(reloadPage(_:)):
             return model != nil
         default:
@@ -317,6 +315,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let win = submenu("Window")
         add(win, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
         add(win, "Zoom", #selector(NSWindow.performZoom(_:)), "")
+        win.addItem(.separator())
+        // ⌃Tab / ⌃⇧Tab, as Safari moves between tabs
+        add(win, "Next Thread", #selector(nextThread(_:)), "\t", [.control], target: self)
+        add(win, "Previous Thread", #selector(previousThread(_:)), "\t", [.control, .shift], target: self)
 
         NSApp.mainMenu = main
         NSApp.windowsMenu = win

@@ -22,6 +22,8 @@ enum Theme {
     /// In the sidebar: the background of the project holding the open thread, and of the open thread itself.
     static let projectActive = color(0xE3E3E3, 0x2A2A2D)
     static let threadActive = color(0xD9D9D9, 0x38383B)
+    /// Hovering a project's line: a faint darkening, so it shows on the sidebar and on the active project's card.
+    static let projectHover = Color.primary.opacity(0.06)
     /// Text.
     static let text = color(0x18181B, 0xF4F4F5)
     /// Claude's replies: a little softer than `text`.

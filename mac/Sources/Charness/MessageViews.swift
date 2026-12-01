@@ -322,6 +322,32 @@ struct MessageRow: View, Equatable {
     }
 }
 
+/// What an empty thread shows, as the Claude app does: the chat icon in a gray circle, a title and a line under it.
+struct NewThreadPlaceholder: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(Theme.text)
+                .frame(width: 72, height: 72)
+                .background(Circle().fill(Theme.selection.opacity(0.6)))
+                .padding(.bottom, 22)
+            Text("Start a chat with Claude")
+                .font(Theme.font(14, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .padding(.bottom, 10)
+            Text("Ask Claude to inspect the code, explain the results, or make a change.")
+                .font(Theme.font(12))
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .frame(maxWidth: 280)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: - the work log
 
 /// "Worked for 5.3s ⌄", or while Claude works "Working for 12s ⌄  Running a command…": opens and closes the
@@ -548,12 +574,8 @@ struct ConversationView: View {
             ProgressView().controlSize(.regular)
         } else if let cur = s.current, !(cur.messages.isEmpty && !s.busy.contains(cur.thread.id) && s.currentPerms.isEmpty) {
             conversation
-        } else if let cur = s.current {
-            ContentUnavailableView {
-                Label(cur.thread.title, systemImage: "bubble.left.and.text.bubble.right")
-            } description: {
-                Text("Ask Claude anything about this project.")
-            }
+        } else if s.current != nil {
+            NewThreadPlaceholder()
         } else if s.projects.isEmpty {
             ContentUnavailableView {
                 Label("Welcome to Charness", systemImage: "folder.badge.plus")

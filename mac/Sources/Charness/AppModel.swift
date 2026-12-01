@@ -68,6 +68,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var launched = false
     @Published var drawer: DrawerTab?
     @Published var collapsed = Set<String>()
+    /// Projects whose "Archived" list is open in the sidebar (closed by default).
+    @Published var archiveOpen = Set<String>()
     /// Each project's git branch ("main", "detached at 1a2b3c4"); no entry for a folder that isn't a repository.
     @Published private(set) var branches: [String: String] = [:]
     /// The thread highlighted in the sidebar; set at once on a click, before the thread has loaded.
@@ -110,6 +112,21 @@ final class AppModel: ObservableObject {
             let project = s.projects.first { $0.id == thread?.projectId }
             let notice = ClientText.finishedNotice(threadTitle: thread?.title ?? "", projectName: project?.name ?? "")
             Notifier.shared.post(threadId: id, title: notice.title, body: notice.body)
+        }
+    }
+
+    /// Approvals already announced (the same request can arrive twice).
+    private var announcedPerms = Set<String>()
+
+    /// A notification for each approval Claude asks for in a thread you aren't looking at.
+    private func notifyApprovals(_ perms: [PendingPermission]) {
+        for p in perms where announcedPerms.insert(p.id).inserted {
+            if NSApp.isActive && s.current?.thread.id == p.threadId { continue }
+            let thread = s.threads.first { $0.id == p.threadId }
+            let project = s.projects.first { $0.id == thread?.projectId }
+            let notice = ClientText.approvalNotice(threadTitle: thread?.title ?? "", projectName: project?.name ?? "",
+                                                   tool: p.tool, input: p.input)
+            Notifier.shared.post(threadId: p.threadId, title: notice.title, body: notice.body)
         }
     }
 
@@ -179,6 +196,8 @@ final class AppModel: ObservableObject {
             refreshBranches()
             let last = UserDefaults.standard.string(forKey: "CharnessLastThread")
             let pick = s.threads.first { $0.id == last } ?? s.threads.max { $0.updatedAt < $1.updatedAt }
+            // on launch every project is folded, but the one holding the thread you had open last
+            collapsed = Set(s.projects.map(\.id)).subtracting([pick?.projectId].compactMap { $0 })
             if let pick { openThread(pick.id, then: { [weak self] in self?.launched = true }) } else { launched = true }
             startStream()
         }
@@ -228,6 +247,7 @@ final class AppModel: ObservableObject {
         var refresh = false
         var endedTurn = false
         var finished: [String] = []
+        var asking: [PendingPermission] = []
         var next = s
         for ev in events {
             let o = ev.objectValue ?? JSONObject()
@@ -236,6 +256,7 @@ final class AppModel: ObservableObject {
             if let openId, threadId == openId { changed = true }
             if o["type"] == "perm", threadId == openId { jump = true }
             if o["type"] == "perm_done" { changed = true }
+            if o["type"] == "perm", let raw = o["perm"]?.objectValue { asking.append(PendingPermission(raw: raw)) }
             if o["type"] == "busy", o["busy"] == false {
                 endedTurn = true                                  // Claude may have switched branch
                 if let threadId { finished.append(threadId) }
@@ -247,6 +268,7 @@ final class AppModel: ObservableObject {
         if refresh { refreshState() }
         if endedTurn { refreshBranches() }
         notifyFinished(finished)
+        notifyApprovals(asking)
     }
 
     // MARK: data flow (app.js)
@@ -297,6 +319,24 @@ final class AppModel: ObservableObject {
     }
 
     /// ⌘N: a new thread in the open thread's project (or the first project).
+    /// ⌃Tab / ⌃⇧Tab: the next or previous thread in the sidebar's order (wrapping around), its project unfolded.
+    func selectAdjacentThread(_ step: Int) {
+        guard let id = ClientText.adjacentThread(in: s.threadOrder, from: s.current?.thread.id ?? selection, step: step),
+              id != s.current?.thread.id else { return }
+        if let pid = s.threads.first(where: { $0.id == id })?.projectId, collapsed.contains(pid) {
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { _ = collapsed.remove(pid) }
+        }
+        openThread(id)
+    }
+
+    /// Archives a thread (out of its project's list, kept under "Archived") or brings it back.
+    func setArchived(_ id: String, _ archived: Bool) {
+        let api = self.api
+        background({ try api.request("PATCH", "/api/threads/\(id)", ["archived": .bool(archived)]) }) { _ in }
+    }
+
     func newThreadHere() {
         if let p = s.current?.thread.projectId ?? s.projects.first?.id { newThread(p) }
     }
@@ -391,6 +431,20 @@ final class AppModel: ObservableObject {
         focusRequest += 1
     }
 
+    /// Files dropped on the conversation: attached to the message, as "Attach files…" does. Folders can't be.
+    @discardableResult
+    func dropFiles(_ urls: [URL]) -> Bool {
+        guard s.current != nil, uploading == nil else { return false }
+        let isFolder = { (u: URL) in (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        let files = urls.filter { $0.isFileURL && !isFolder($0) }
+        if files.count < urls.count {
+            showToast("Folders can't be attached (drop a folder on the sidebar to add it as a project)")
+        }
+        guard !files.isEmpty else { return false }
+        attach(files)
+        return true
+    }
+
     func removeAttachment(_ a: Attachment) { attachments.removeAll { $0.id == a.id } }
 
     /// Send (or Stop while Claude works), as onSendClick() in app.js.
@@ -417,7 +471,8 @@ final class AppModel: ObservableObject {
             background({ try api.request("POST", "/api/threads/\(tid)/stop") }) { _ in }
             return
         }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // one line: tabs, line breaks and extra spaces become one space (code between ``` fences kept as typed)
+        let text = ClientText.tidyMessage(draft)
         let files = attachments
         guard !text.isEmpty || !files.isEmpty else { return }
         draft = ""

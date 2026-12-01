@@ -60,6 +60,12 @@ public struct ChatThread: Equatable {
     /// Milliseconds since 1970, like JavaScript's Date.now().
     public var createdAt: Double { get { raw["createdAt"]?.doubleValue ?? 0 } set { raw["createdAt"] = .number(newValue) } }
     public var updatedAt: Double { get { raw["updatedAt"]?.doubleValue ?? 0 } set { raw["updatedAt"] = .number(newValue) } }
+    /// Archived: out of its project's list (under "Archived"), kept until it's deleted. Stored only while true, so
+    /// threads that never were archived are saved exactly as before.
+    public var archived: Bool {
+        get { raw["archived"] == true }
+        set { raw["archived"] = newValue ? .bool(true) : nil }
+    }
 }
 
 /// Everything in state.json.
