@@ -2,12 +2,19 @@
 
 A small native Mac app for Claude, laid out like T3 Code (projects → threads → chat, with approvals, a
 git "Changes" panel and a mode/model picker) but **Claude only** and built so you can read all of it.
-While Claude works, a live status line shows what it is doing right now (thinking, writing, the command
-it is running and for how long, waiting for your approval) above a short log of this turn's steps,
-including the ones sub-agents take. That feed is live only; it is not saved with the thread.
-The 📎 button (or dropping files on the conversation) attaches files of any kind (up to 10 per message, 25 MB
-each). They are stored per thread in `~/.charness/uploads/<thread>/` (not in your project), Claude gets read
-access to that folder and their paths, and they are deleted with the thread.
+While Claude works, its reply shows "Working for 12s" and what it's doing right now; the steps (commands,
+files read and edited…) fold under it, and under "Worked for 5.3s" once it's done, each one opening to show
+the exact command and output.
+
+* **Sidebar:** each project with its git branch and its threads; threads are named from their first message,
+  and the × archives one (kept under "Archived", to restore or delete). ⌃Tab / ⌃⇧Tab move between threads.
+* **Replies:** Markdown with selectable text, code colored like T3 Code (JS/TS, JSON, HTML, CSS, SQL), and the
+  site's icon before `https` links.
+* **Notifications** when Claude finishes or needs your approval in a thread you aren't looking at.
+* **Attachments:** the **+** menu under the message box (⌘U), or drop files on the conversation: files of any
+  kind (up to 10 per message, 25 MB each). They are stored per thread in `~/.charness/uploads/<thread>/` (not
+  in your project), Claude gets read access to that folder and their paths, and they are deleted with the
+  thread. Messages are sent on one line (extra spaces, tabs and line breaks go; code between ``` is kept).
 
 It runs the Claude Code binary (closed-source; the build the official Claude Agent SDK ships) as a child
 process and talks to it over its stream-json protocol from a small Swift server inside the app, with no other
@@ -28,10 +35,11 @@ matches the one pinned in the script; later builds reuse that copy. The app is s
 almost all of it Claude Code): once built it doesn't need this folder, so you can move it or copy it to another
 Mac with the same kind of chip.
 
-Open it, add a project folder (**Add Project** in the sidebar, ⌘O, or drop a folder on the sidebar), start a
-thread and chat. **Cmd-Q (or Dock → Quit) stops it.** Closing the window keeps it running; clicking the Dock
-icon brings the same window back. ⌘N new thread, ⌥⌘1 / ⌥⌘2 Changes / Network, ⌘R reload. Links in chats open
-in your default browser.
+Open it, add a project folder (the **+** next to "Projects" in the sidebar, ⌘O, or drop a folder on the
+sidebar), start a thread and chat. **Cmd-Q (or Dock → Quit) stops it.** Closing the window keeps it running;
+clicking the Dock icon brings the same window back. ⌘N new thread, ⌃Tab / ⌃⇧Tab next / previous thread,
+⌘U attach files, ⌥⌘1 / ⌥⌘2 Changes / Network, ⌘R reload. Links in chats open in your default browser.
+Notifications only work in the built app (not when run from Xcode); macOS asks once to allow them.
 
 Try it without any model or key (a built-in mock Claude): `open -a Charness --args --mock`.
 
@@ -52,10 +60,11 @@ Try it without any model or key (a built-in mock Claude): `open -a Charness --ar
 | Your other secrets leaking into the agent | The child gets an allow-listed environment (PATH, HOME, locale, proxy/CA vars, and the Anthropic auth vars). `AWS_*`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK` etc. are **not** passed. Add what you need with `HARNESS_PASS_ENV=A,B`. |
 | Other programs or web pages driving the app | The app's server listens on loopback only and accepts only the app itself: a random 256-bit token → `HttpOnly; SameSite=Strict` cookie, `Host` and `Origin` checks and an `X-Harness` header on every change (blocks DNS rebinding and cross-site requests). It serves no web pages. |
 | A cloned repo changing Claude's behaviour | Project `CLAUDE.md` / `.claude/settings.json` (hooks, env…) are **always loaded** for every project, so only add folders you trust. Your user-level `~/.claude` settings and hooks are not loaded. |
-| Accidents | Default mode asks before edits/commands. "Auto-accept edits & commands" is opt-in per thread: Charness approves shell commands itself (other tools still ask, the egress guard still applies), so only use it in projects you're happy for Claude to run anything in. "Full access (no prompts)" does not exist unless the app is started with `HARNESS_ALLOW_FULL_ACCESS=1`. `AskUserQuestion` is disabled so every question is a normal chat message. |
+| Accidents | **New threads start in "Auto-accept edits & commands"**: Charness approves file edits and shell commands itself (other tools still ask, the egress guard still applies), so only add projects you're happy for Claude to run anything in, or switch a thread to "Ask first" in the menu under the message box. "Full access (no prompts)" does not exist unless the app is started with `HARNESS_ALLOW_FULL_ACCESS=1`. `AskUserQuestion` is disabled so every question is a normal chat message. |
+| The app's own connections | Besides Claude Code (behind the guard), the app connects out for one thing: the icon of a site an `https` link in a reply points to, asked of that site only (never an icon service), without cookies, 5 s and a size limit, remembered so a site is asked about once (a site without an icon, once a week). The site learns your IP address when its link shows up. |
 | Third-party code | None: no packages, no frameworks beyond Apple's, no analytics. The git panel runs read-only git with `fsmonitor` and external diff/textconv disabled. |
 | A tampered Claude Code download | The build pins Claude Code's SHA-512 and refuses anything else. |
-| Data at rest | `~/.charness` (dirs `0700`, files `0600`): projects, threads, access token. Delete a thread/project in the app and its file is removed. |
+| Data at rest | `~/.charness` (dirs `0700`, files `0600`): projects, threads, access token. Archived threads are kept until you delete them; delete a thread/project in the app and its file is removed. Site icons are cached in `~/Library/Caches/local.charness.app/favicons`. |
 
 ## What it cannot promise (please read)
 
@@ -114,9 +123,10 @@ done
 ## Developing
 
 * **Checks:** `swift run --package-path mac core-checks` (also on Linux; the Command Line Tools are enough, no
-  Xcode). 128 checks: the store, the reducer, the egress guard, Claude Code turns against a strict stand-in
-  (the checks program plays it itself), the app's client, Markdown, and the server end to end in mock mode.
-  The SwiftUI screens themselves are only built and tried on a Mac.
+  Xcode). About 170 checks: the store, the reducer, the egress guard, Claude Code turns against a strict
+  stand-in (the checks program plays it itself), the app's client and wording, Markdown and syntax colors,
+  site icons, git branches, and the server end to end in mock mode. The SwiftUI screens themselves are only
+  built and tried on a Mac.
 * **Xcode, for quick UI changes:** `open mac/Package.swift`, pick the **Charness Mock** scheme and ⌘R. It runs
   the app with the mock Claude (no key, no cost) and its own throwaway data in `/tmp/charness-dev`, next to your
   installed Charness. Edit a view, ⌘R again. (The plain **Charness** scheme uses your real data and needs
@@ -147,10 +157,14 @@ mac/              Swift package (no third-party packages)
                            Guard.swift                 egress guard (CONNECT proxy)
                            Store.swift + JSON.swift    JSON persistence, byte-compatible with the Node version
                            Uploads.swift               attached files
-                           Client.swift                the screens' API client, live feed and state
+                           Client.swift                the screens' API client, live feed, state and wording
                            Markdown.swift              Markdown for the screens
+                           Syntax.swift                code colors (JS/TS, JSON, HTML, CSS, SQL)
+                           GitHead.swift               a project's branch, from .git/HEAD
+                           Favicon.swift               which links get a site icon, and where it is
                            ShellPath.swift             the login shell's PATH
-  Sources/Charness       the macOS app: the server in-process + SwiftUI screens
+  Sources/Charness       the macOS app: the server in-process + SwiftUI screens (Theme.swift: colors and
+                         sizes; Favicons.swift: site icons; Notifications.swift: macOS notifications)
   Sources/core-checks    self-test (and the Claude Code stand-in); expected results in mac/Fixtures
   Sources/claude-spike   one real turn in the terminal
   Resources/AppIcon.png  the app icon (the build makes the .icns from it)
