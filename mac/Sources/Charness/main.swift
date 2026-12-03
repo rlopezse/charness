@@ -243,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func reloadPage(_ sender: Any?) { model?.resync() }
     @objc func newThread(_ sender: Any?) { model?.newThreadHere() }
+    @objc func searchThreads(_ sender: Any?) { if model?.searchOpen == true { model?.closeSearch() } else { model?.openSearch() } }
     @objc func nextThread(_ sender: Any?) { model?.selectAdjacentThread(1) }
     @objc func previousThread(_ sender: Any?) { model?.selectAdjacentThread(-1) }
     @objc func addProject(_ sender: Any?) { model?.chooseProjectFolder() }
@@ -256,6 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return model != nil && !(model?.s.projects.isEmpty ?? true)
         case #selector(nextThread(_:)), #selector(previousThread(_:)):
             return (model?.s.threads.count ?? 0) > 1
+        case #selector(searchThreads(_:)):
+            return model != nil && !(model?.s.threads.isEmpty ?? true)
         case #selector(addProject(_:)), #selector(toggleChanges(_:)), #selector(toggleNetwork(_:)), #selector(reloadPage(_:)):
             return model != nil
         default:
@@ -294,6 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let file = submenu("File")
         add(file, "New Thread", #selector(newThread(_:)), "n", target: self)
         add(file, "Add Project…", #selector(addProject(_:)), "o", target: self)
+        add(file, "Search Threads…", #selector(searchThreads(_:)), "k", target: self)
         file.addItem(.separator())
         add(file, "Close Window", #selector(NSWindow.performClose(_:)), "w")
 

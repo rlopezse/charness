@@ -34,6 +34,177 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.toast)
+        .overlay {
+            if model.searchOpen { SearchPanel(model: model) }
+        }
+    }
+}
+
+// MARK: - ⌘K search
+
+/// Finds a thread by its title or by what was said in it: a box over the window, as Spotlight or the Claude
+/// app's search. ↑ ↓ pick, ↩ opens, esc or a click outside closes. With nothing typed it lists recent threads.
+struct SearchPanel: View {
+    @ObservedObject var model: AppModel
+    @State private var query = ""
+    @State private var picked = 0
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.12)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { model.closeSearch() }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(Theme.secondaryText)
+                    TextField("Search threads", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(Theme.font(Theme.uiSize + 2))
+                        .focused($focused)
+                        .onSubmit { openPicked() }
+                        .onKeyPress(.downArrow) { move(1); return .handled }
+                        .onKeyPress(.upArrow) { move(-1); return .handled }
+                        .onKeyPress(.escape) { model.closeSearch(); return .handled }
+                        .onExitCommand { model.closeSearch() }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                Rectangle().fill(Theme.border).frame(height: 1)
+                results
+            }
+            .frame(width: 580)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.chat))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: 24, y: 8)
+            .padding(.top, 70)
+        }
+        .onAppear { focused = true }
+        .onChange(of: query) { _, q in
+            picked = 0
+            model.search(q)
+        }
+        .onChange(of: model.searchResults) { _, r in picked = min(picked, max(r.count - 1, 0)) }
+    }
+
+    @ViewBuilder private var results: some View {
+        let hits = model.searchResults
+        if hits.isEmpty {
+            Text(!model.searchDone ? " " : query.trimmingCharacters(in: .whitespaces).isEmpty ? "No threads yet" : "No threads match")
+                .foregroundStyle(Theme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+        } else {
+            ScrollViewReader { proxy in
+                // as tall as its rows, up to 380 points; past that it scrolls
+                ViewThatFits(in: .vertical) {
+                    list(hits)
+                    ScrollView { list(hits) }
+                }
+                .frame(maxHeight: 380)
+                .onChange(of: picked) { _, i in
+                    if hits.indices.contains(i) { proxy.scrollTo(hits[i].threadId) }
+                }
+            }
+        }
+    }
+
+    private func list(_ hits: [ThreadSearch.Hit]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(query.trimmingCharacters(in: .whitespaces).isEmpty ? "Recent" : "Threads")
+                .font(Theme.font(11.5, weight: .semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            ForEach(Array(hits.enumerated()), id: \.element.threadId) { i, hit in
+                SearchRow(hit: hit, projectName: projectName(hit.projectId), words: ThreadSearch.words(query),
+                          picked: i == picked)
+                    .id(hit.threadId)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.openSearchHit(hit) }
+                    .onHover { if $0 { picked = i } }
+            }
+        }
+        .padding(6)
+    }
+
+    private func projectName(_ id: String) -> String { model.s.projects.first { $0.id == id }?.name ?? "" }
+
+    private func move(_ step: Int) {
+        let n = model.searchResults.count
+        guard n > 0 else { return }
+        picked = (picked + step + n) % n
+    }
+
+    private func openPicked() {
+        let hits = model.searchResults
+        if hits.indices.contains(picked) { model.openSearchHit(hits[picked]) }
+    }
+}
+
+/// One thread found: its project's badge, its title (the words typed in bold), the project's name, and under it
+/// the line of the conversation that matched.
+struct SearchRow: View {
+    let hit: ThreadSearch.Hit
+    let projectName: String
+    let words: [String]
+    let picked: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            ProjectBadge(name: projectName)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(Self.marked(hit.title.isEmpty ? "Untitled" : hit.title, words))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if hit.archived {
+                        Text("Archived")
+                            .font(Theme.font(10.5, weight: .medium))
+                            .foregroundStyle(Theme.secondaryText)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.code))
+                    }
+                    Spacer(minLength: 8)
+                    Text(projectName)
+                        .font(Theme.font(Theme.uiSize - 1))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+                if let snippet = hit.snippet {
+                    Text(Self.marked(snippet, words))
+                        .font(Theme.font(Theme.uiSize - 1))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(picked ? Theme.threadActive : Color.clear))
+    }
+
+    /// The text with every place a typed word appears in semibold and the main text color.
+    static func marked(_ text: String, _ words: [String]) -> AttributedString {
+        var out = AttributedString(text)
+        for w in words where !w.isEmpty {
+            var from = text.startIndex
+            while from < text.endIndex, let r = text.range(of: w, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex) {
+                if let ar = Range(NSRange(r, in: text), in: out) {
+                    out[ar][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(size: Theme.uiSize, weight: .semibold)
+                    out[ar][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.text
+                }
+                from = r.upperBound
+            }
+        }
+        return out
     }
 }
 
@@ -59,6 +230,16 @@ struct SidebarView: View {
                 Text("Projects")
                     .font(Theme.font(12, weight: .semibold))
                 Spacer(minLength: 4)
+                if !model.s.threads.isEmpty {
+                    Button { model.openSearch() } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Search threads (⌘K)")
+                }
                 Button { model.chooseProjectFolder() } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))
@@ -66,7 +247,6 @@ struct SidebarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .handCursor()
                 .help("Add a project: choose a folder for Claude to work in (or drop one on the sidebar)")
                 if !ids.isEmpty {
                     Button {
@@ -82,7 +262,6 @@ struct SidebarView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .handCursor()
                     .help(anyOpen ? "Fold all projects" : "Unfold all projects")
                 }
             }
@@ -96,81 +275,17 @@ struct SidebarView: View {
             if model.ready && model.s.projects.isEmpty {
                 Text("No projects yet").foregroundStyle(Theme.secondaryText)
             }
-            ForEach(model.s.projects, id: \.id) { p in
-                // a project and its threads are one block; the one holding the open thread is a white card
-                let threads = model.s.threads(of: p.id)
-                let open = !model.collapsed.contains(p.id)
-                let archived = model.s.archivedThreads(of: p.id)
-                let current = (threads + archived).contains { $0.id == model.selection }
-                VStack(alignment: .leading, spacing: 4) {
-                    ProjectHeader(project: p, open: open, branch: model.branches[p.id],
-                                  toggle: {
-                                      // folding and unfolding happen at once, no animation
-                                      var t = Transaction()
-                                      t.disablesAnimations = true
-                                      withTransaction(t) {
-                                          if open { model.collapsed.insert(p.id) } else { model.collapsed.remove(p.id) }
-                                      }
-                                  },
-                                  onNewThread: { model.newThread(p.id) })
-                        .contextMenu {
-                            Button("New Thread") { model.newThread(p.id) }
-                            Button("Show in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p.path)])
-                            }
-                            Divider()
-                            Button("Remove Project…", role: .destructive) { confirm = .project(id: p.id, name: p.name) }
-                        }
-                    if open {
-                        if threads.isEmpty {
-                            Text("No threads yet")
-                                .font(Theme.font(12))
-                                .foregroundStyle(Theme.secondaryText)
-                                .padding(.leading, 25)
-                                .padding(.vertical, 4)
-                        }
-                        ForEach(threads, id: \.id) { t in
-                            ThreadRow(model: model, thread: t, active: model.selection == t.id,
-                                      onClose: { model.setArchived(t.id, true) })
-                                .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
-                                .contextMenu {
-                                    Button("Rename…") { newTitle = t.title; renaming = t }
-                                    Button("Archive") { model.setArchived(t.id, true) }
-                                    Divider()
-                                    Button("Delete Thread…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
-                                }
-                        }
-                        // "Archived (N)": folded by default; opened, the archived threads, each to restore or delete
-                        if !archived.isEmpty {
-                            let showArchive = model.archiveOpen.contains(p.id)
-                            ArchivedHeader(count: archived.count, open: showArchive) {
-                                if showArchive { model.archiveOpen.remove(p.id) } else { model.archiveOpen.insert(p.id) }
-                            }
-                            if showArchive {
-                                ForEach(archived, id: \.id) { t in
-                                    ThreadRow(model: model, thread: t, active: model.selection == t.id, archived: true,
-                                              onRestore: { model.setArchived(t.id, false) },
-                                              onClose: { confirm = .thread(id: t.id, title: t.title) })
-                                        .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
-                                        .contextMenu {
-                                            Button("Restore") { model.setArchived(t.id, false) }
-                                            Divider()
-                                            Button("Delete Permanently…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
-                                        }
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
-                .background {
-                    if current { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.projectActive) }
-                }
-                .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+            // pinned projects on top (in the order they were pinned), a thin line, then the others
+            let pinned = model.s.pinnedProjects
+            ForEach(pinned, id: \.id) { p in projectBlock(p) }
+            if !pinned.isEmpty && !model.s.unpinnedProjects.isEmpty {
+                Rectangle().fill(Theme.border).frame(height: 1)
+                    .padding(.horizontal, 8)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
+            ForEach(model.s.unpinnedProjects, id: \.id) { p in projectBlock(p) }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
@@ -221,6 +336,85 @@ struct SidebarView: View {
         return "Its messages are deleted from Charness. Files Claude changed stay as they are."
     }
 
+    /// A project and its threads, as one block; the one holding the open thread is a gray card.
+    @ViewBuilder private func projectBlock(_ p: Project) -> some View {
+        // a project and its threads are one block; the one holding the open thread is a gray card
+        let threads = model.s.threads(of: p.id)
+        let open = !model.collapsed.contains(p.id)
+        let archived = model.s.archivedThreads(of: p.id)
+        let current = (threads + archived).contains { $0.id == model.selection }
+        VStack(alignment: .leading, spacing: 4) {
+            ProjectHeader(project: p, open: open, branch: model.branches[p.id], pinned: p.pinnedAt != nil,
+                          toggle: {
+                              // folding and unfolding happen at once, no animation
+                              var t = Transaction()
+                              t.disablesAnimations = true
+                              withTransaction(t) {
+                                  if open { model.collapsed.insert(p.id) } else { model.collapsed.remove(p.id) }
+                              }
+                          },
+                          onNewThread: { model.newThread(p.id) },
+                          onTogglePin: { model.setPinned(p.id, p.pinnedAt == nil) })
+                .contextMenu {
+                    Button("New Thread") { model.newThread(p.id) }
+                    Button(p.pinnedAt == nil ? "Pin Project" : "Unpin Project") { model.setPinned(p.id, p.pinnedAt == nil) }
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p.path)])
+                    }
+                    Divider()
+                    Button("Remove Project…", role: .destructive) { confirm = .project(id: p.id, name: p.name) }
+                }
+            if open {
+                if threads.isEmpty {
+                    Text("No threads yet")
+                        .font(Theme.font(12))
+                        .foregroundStyle(Theme.secondaryText)
+                        .padding(.leading, 25)
+                        .padding(.vertical, 4)
+                }
+                ForEach(threads, id: \.id) { t in
+                    ThreadRow(model: model, thread: t, active: model.selection == t.id,
+                              onClose: { model.setArchived(t.id, true) })
+                        .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
+                        .contextMenu {
+                            Button("Rename…") { newTitle = t.title; renaming = t }
+                            Button("Archive") { model.setArchived(t.id, true) }
+                            Divider()
+                            Button("Delete Thread…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
+                        }
+                }
+                // "Archived (N)": folded by default; opened, the archived threads, each to restore or delete
+                if !archived.isEmpty {
+                    let showArchive = model.archiveOpen.contains(p.id)
+                    ArchivedHeader(count: archived.count, open: showArchive) {
+                        if showArchive { model.archiveOpen.remove(p.id) } else { model.archiveOpen.insert(p.id) }
+                    }
+                    if showArchive {
+                        ForEach(archived, id: \.id) { t in
+                            ThreadRow(model: model, thread: t, active: model.selection == t.id, archived: true,
+                                      onRestore: { model.setArchived(t.id, false) },
+                                      onClose: { confirm = .thread(id: t.id, title: t.title) })
+                                .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
+                                .contextMenu {
+                                    Button("Restore") { model.setArchived(t.id, false) }
+                                    Divider()
+                                    Button("Delete Permanently…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
+                                }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background {
+            if current { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.projectActive) }
+        }
+        .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
     private var footer: some View {
         let s = model.s
         return VStack(spacing: 0) {
@@ -249,8 +443,11 @@ struct ProjectHeader: View {
     let open: Bool
     /// The folder's git branch, shown under its name while the project is open.
     let branch: String?
+    /// Pinned to the top of the sidebar: a pin after its name (a click unpins it).
+    let pinned: Bool
     let toggle: () -> Void
     let onNewThread: () -> Void
+    let onTogglePin: () -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -269,8 +466,29 @@ struct ProjectHeader: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(project.path)
+            if pinned {
+                Button(action: onTogglePin) {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9, weight: .medium))
+                        .rotationEffect(.degrees(45))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.secondaryText)
+                .help("Pinned: click to unpin")
+            }
             Spacer(minLength: 4)
-            // on the right: new thread, then (at the very end) the chevron that folds the project; the same size
+            // on the right, on hover: pin / unpin, new thread, then (at the very end) the chevron; the same size
+            Button(action: onTogglePin) {
+                Image(systemName: pinned ? "pin.slash" : "pin")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.secondaryText)
+            .help(pinned ? "Unpin project" : "Pin project to the top")
+            .opacity(hovering ? 1 : 0)
             Button(action: onNewThread) {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .semibold))
@@ -279,7 +497,6 @@ struct ProjectHeader: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.secondaryText)
-            .handCursor()
             .help("New thread")
             .opacity(hovering ? 1 : 0)
             Image(systemName: "chevron.down")
@@ -297,7 +514,6 @@ struct ProjectHeader: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
         .onHover { hovering = $0 }
-        .handCursor()
     }
 
     /// The git branch, under the name (lined up with it, past the badge), while the project is open.
@@ -342,25 +558,6 @@ struct UserBadge: View {
         }
         .help(Self.name)
     }
-}
-
-/// The pointing hand while the pointer is over a view, for what's clickable in the sidebar. Pushed and popped in
-/// pairs (also if the view goes away under the pointer), so nested ones (a button in a clickable row) work.
-struct HandCursor: ViewModifier {
-    @State private var pushed = false
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { inside in
-                if inside && !pushed { NSCursor.pointingHand.push(); pushed = true }
-                else if !inside && pushed { NSCursor.pop(); pushed = false }
-            }
-            .onDisappear { if pushed { NSCursor.pop(); pushed = false } }
-    }
-}
-
-extension View {
-    func handCursor() -> some View { modifier(HandCursor()) }
 }
 
 /// A project's two letters on a soft color, as the Claude app marks folders.
@@ -417,7 +614,6 @@ struct ThreadRow: View {
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .handCursor()
         // the name starts 25 points in, as the project's name (past its 18-point badge and 7 of space): 17 + 8 padding
         .padding(.leading, 17)
     }
@@ -431,7 +627,6 @@ struct ThreadRow: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.secondaryText)
-        .handCursor()
         .help(help)
     }
 }
@@ -458,7 +653,6 @@ struct ArchivedHeader: View {
         .padding(.leading, 25)   // lined up with the threads' names
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
-        .handCursor()
     }
 }
 

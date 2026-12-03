@@ -54,10 +54,11 @@ struct RichStyle {
 }
 
 enum MDText {
-    /// How links look in the text views: blue, and the pointing hand over them. The dotted underline shows only
-    /// while the pointer is on the link (LinkHoverTextView).
+    /// How links look in the text views: blue, with the normal arrow over them (no pointing hand anywhere in
+    /// Charness: the arrow, or the I-beam over text). The dotted underline shows only while the pointer is on the
+    /// link (LinkHoverTextView).
     static var linkLook: [NSAttributedString.Key: Any] {
-        [.foregroundColor: Theme.nsLink, .cursor: NSCursor.pointingHand]
+        [.foregroundColor: Theme.nsLink, .cursor: NSCursor.arrow]
     }
 
     /// Styled runs for SwiftUI's Text: bold / italic / strike-through as presentation intents, inline code in
@@ -183,7 +184,7 @@ struct LinkText: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = true
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = false
-        // links: blue, the pointing hand, a dotted underline while hovered; a click opens them in the browser
+        // links: blue, the normal arrow, a dotted underline while hovered; a click opens them in the browser
         tv.linkTextAttributes = MDText.linkLook
         tv.textStorage?.setAttributedString(spaced)
         return tv

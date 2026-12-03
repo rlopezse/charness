@@ -836,6 +836,66 @@ do {
           && kinds("INSERT INTO t (a) VALUES (1)", "sql")["t"] == nil && kinds("CREATE TABLE t (a int)", "sql")["t"] == nil
           && Syntax.language("PostgreSQL") == .sql)
     check("code in other languages stays plain", Syntax.highlight("fn main() {}", language: "rust") == [SyntaxToken(text: "fn main() {}", kind: .plain)])
+
+    // Write / Edit rows: the file's language, colors line by line, edits as a diff
+    check("a file's language from its name",
+          Syntax.languageName(forPath: "/a/b/App.TSX") == "tsx" && Syntax.languageName(forPath: "q.sql") == "sql"
+          && Syntax.languageName(forPath: "main.rs") == "" && Syntax.languageName(forPath: "/a/.env") == ""
+          && Syntax.languageName(forPath: "Makefile") == "")
+    let multi = "const a = 1 /* one\ntwo */\nlet s = `x\ny`"
+    let perLine = Syntax.highlightLines(multi, language: "js")
+    check("colors by line: every line kept, a comment or string over two lines colored on both",
+          perLine.map { $0.map(\.text).joined() } == multi.components(separatedBy: "\n")
+          && perLine[1].first?.kind == .comment && perLine[3].first?.kind == .string
+          && Syntax.highlightLines("", language: "js") == [[]] && Syntax.highlightLines("a\n", language: "rust").count == 2)
+    func diffText(_ old: String, _ new: String) -> String {
+        EditDiff.lines(old: old, new: new).map { ($0.kind == .same ? " " : $0.kind == .del ? "-" : "+") + $0.text }.joined(separator: "|")
+    }
+    check("an edit as a diff: shared lines stay plain, removed before added",
+          diffText("a\nb\nc\nd", "a\nB\nc\nd") == " a|-b|+B| c| d"
+          && diffText("x", "y") == "-x|+y" && diffText("a\nb", "a\nb\nc") == " a| b|+c"
+          && diffText("a\nb\nc", "c") == "-a|-b| c" && diffText("1\n2\n3\n4", "1\nx\n3\ny") == " 1|-2|+x| 3|-4|+y")
+    let pairs = [("a\nb\nc", "a\nc\nb"), ("", "x\ny"), ("p\nq\nr\ns", "q\nr\ns\nt"), ("1\n1\n2", "1\n2\n2")]
+    check("an edit as a diff: the old lines and the new lines both come back whole, with their places",
+          pairs.allSatisfy { o, n in
+              let d = EditDiff.lines(old: o, new: n)
+              let olds = d.filter { $0.kind != .add }, news = d.filter { $0.kind != .del }
+              return olds.map(\.text) == o.components(separatedBy: "\n") && news.map(\.text) == n.components(separatedBy: "\n")
+                  && d.filter { $0.kind != .same }.allSatisfy { l in
+                      (l.kind == .del ? o : n).components(separatedBy: "\n")[l.index] == l.text }
+          })
+    let bigOld = (0..<600).map { "line \($0)" }.joined(separator: "\n")
+    let bigNew = (0..<600).map { "line \(($0 * 7 + 1) % 600)" }.joined(separator: "\n")
+    check("a huge edit doesn't stall: shown as removed then added", EditDiff.lines(old: bigOld, new: bigNew).count == 1200)
+
+    // ⌘K search
+    func th(_ id: String, _ title: String, _ at: Double, archived: Bool = false) -> ChatThread {
+        var t = ChatThread(raw: ["id": .string(id), "projectId": "p", "title": .string(title), "updatedAt": .number(at)])
+        t.archived = archived
+        return t
+    }
+    let corpus: [String: [JSONValue]] = [
+        "t1": [["role": "user", "text": "Add a login page"],
+               ["role": "assistant", "blocks": [["type": "tool", "id": "x", "name": "Bash", "input": [:], "status": "ok", "output": "password.txt"],
+                                                ["type": "text", "text": "I added the form.\n\nIt   checks the  contraseña before sending."]]]],
+        "t2": [["role": "user", "text": "Fix the canción player"]],
+        "t3": [["role": "user", "text": "nothing here"]],
+    ]
+    let ths = [th("t1", "Login page", 1), th("t2", "Player bugs", 3), th("t3", "Contraseña reset", 2), th("t4", "Old", 9, archived: true)]
+    func find(_ q: String) -> [ThreadSearch.Hit] { ThreadSearch.search(q, threads: ths, messages: { corpus[$0] ?? [] }) }
+    check("search: titles first, then text; case and accents don't matter; snippets are one tidy line",
+          find("contrasena").map(\.threadId) == ["t3", "t1"]
+          && find("contrasena")[1].snippet == "…the form. It checks the contraseña before sending."
+          && find("CANCION").map(\.threadId) == ["t2"] && find("CANCION")[0].snippet == "Fix the canción player")
+    check("search: every word must be there, title and text together; tool output isn't searched",
+          find("login form").map(\.threadId) == ["t1"] && find("login canción").isEmpty && find("password").isEmpty)
+    check("search: nothing typed lists recent threads, archived ones left out; archived ones still found by name",
+          find("  ").map(\.threadId) == ["t2", "t3", "t1"] && find("old").first?.archived == true)
+    let longText = String(repeating: "word ", count: 40) + "needle" + String(repeating: " tail", count: 40)
+    let snip = ThreadSearch.snippet(longText, around: "NEEDLE") ?? ""
+    check("search snippet: cut at whole words around the match",
+          snip.hasPrefix("…word") && snip.hasSuffix("tail…") && snip.contains("needle") && snip.count < 140
+          && ThreadSearch.snippet("abc", around: "z") == nil)
     // the work log: "Worked for 5.3s", groups of steps
     func call(_ id: String, _ name: String) -> ChatBlock { .tool(ToolCall(id: id, name: name, input: [:], status: "ok", output: nil)) }
     let reply: [ChatBlock] = [.text("Let me look."), call("1", "Bash"), call("2", "Bash"), call("3", "Read"),
@@ -934,6 +994,15 @@ do {
         t.archived = false
         check("archived: stored only while true, so other threads are saved as before",
               stored && !t.archived && JSONValue.object(t.raw).jsonString() == before)
+    }
+    do {
+        var pr = Project(id: "p", name: "x", path: "/x")
+        let before = JSONValue.object(pr.raw).jsonString()
+        pr.pinnedAt = 5
+        let stored = pr.raw["pinnedAt"] == 5
+        pr.pinnedAt = nil
+        check("pinned: stored only while pinned, so other projects are saved as before",
+              stored && JSONValue.object(pr.raw).jsonString() == before)
     }
     check("menu descriptions wrap at spaces",
           ClientText.wrap("aaa bbb ccc", width: 7) == "aaa bbb\nccc" && ClientText.wrap("abcdefghij k", width: 4) == "abcdefghij\nk"
@@ -1036,6 +1105,31 @@ do {
 
     check("rejects non-folder", call("POST", "/api/projects", ["path": .string(tmp.appendingPathComponent("missing").path)]).status == 400)
     let p = call("POST", "/api/projects", ["path": .string(proj)]).json.text("id")
+    do {   // pinning projects: two more, pinned and unpinned, then removed again
+        var made: [String] = []
+        for name in ["proj-b", "proj-c"] {
+            let dir = tmp.appendingPathComponent(name).path
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            made.append(call("POST", "/api/projects", ["path": .string(dir)]).json.text("id"))
+        }
+        func sidebar() -> (pinned: [String], others: [String]) {
+            var st = ClientState()
+            st.applyState(call("GET", "/api/state").json)
+            return (st.pinnedProjects.map(\.id), st.unpinnedProjects.map(\.id))
+        }
+        _ = call("PATCH", "/api/projects/\(made[1])", ["pinned": true])
+        Thread.sleep(forTimeInterval: 0.01)
+        _ = call("PATCH", "/api/projects/\(p)", ["pinned": true])
+        let both = sidebar()
+        check("pinning projects: on top, in the order they were pinned; the rest as before",
+              both.pinned == [made[1], p] && both.others == [made[0]])
+        _ = call("PATCH", "/api/projects/\(p)", ["pinned": false])
+        let one = sidebar()
+        check("unpinning one: back among the others, in its place",
+              one.pinned == [made[1]] && one.others == [p, made[0]])
+        check("pinning needs pinned: true or false", call("PATCH", "/api/projects/\(p)", ["pinned": "yes"]).status == 400)
+        for id in made { _ = call("DELETE", "/api/projects/\(id)") }
+    }
     let t = call("POST", "/api/threads", ["projectId": .string(p)]).json.text("id")
     _ = call("PATCH", "/api/threads/\(t)", ["mode": "ask"])
     check("a message is accepted (202)", call("POST", "/api/threads/\(t)/send", ["text": "hello there"]).status == 202)
@@ -1077,6 +1171,17 @@ do {
     let done2 = waitFor(10) { idle(t, atLeast: 4) }
     check("denied tool is marked denied and Claude is told",
           perm2?["tool"] == "Edit" && blocks(messages(done2).last).first { $0["type"] == "tool" }?["status"] == "denied")
+
+    func search(_ q: String) -> [ThreadSearch.Hit] {
+        let enc = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? q
+        return (call("GET", "/api/search?q=\(enc)").json.objectValue?["results"]?.arrayValue ?? []).map(ThreadSearch.Hit.init(raw:))
+    }
+    let byTitle = search("HELLO")
+    let byText = search("mock mode")
+    check("searching threads: by title, and by what Claude answered (with the line it's in)",
+          byTitle.first?.threadId == t && byTitle.first?.snippet == nil
+          && byText.first?.threadId == t && (byText.first?.snippet ?? "").localizedCaseInsensitiveContains("mock mode")
+          && search("zzqx nothing").isEmpty && search("").contains { $0.threadId == t })
 
     func threadInfo(_ id: String) -> JSONObject { thread(id)["thread"]?.objectValue ?? JSONObject() }
     _ = call("PATCH", "/api/threads/\(t)", ["archived": true])
