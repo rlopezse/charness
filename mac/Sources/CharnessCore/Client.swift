@@ -457,8 +457,15 @@ public struct ClientState {
         threads.filter { $0.projectId == projectId && $0.archived }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    /// Every thread in the sidebar's order: projects top to bottom, each one's threads.
-    public var threadOrder: [String] { projects.flatMap { threads(of: $0.id).map(\.id) } }
+    /// Pinned projects, in the order they were pinned (oldest first): the top of the sidebar.
+    public var pinnedProjects: [Project] {
+        projects.filter { $0.pinnedAt != nil }.sorted { ($0.pinnedAt ?? 0) < ($1.pinnedAt ?? 0) }
+    }
+    /// The other projects, in the order they were added: below the pinned ones.
+    public var unpinnedProjects: [Project] { projects.filter { $0.pinnedAt == nil } }
+
+    /// Every thread in the sidebar's order: projects top to bottom (pinned first), each one's threads.
+    public var threadOrder: [String] { (pinnedProjects + unpinnedProjects).flatMap { threads(of: $0.id).map(\.id) } }
 
     public func needsApproval(_ threadId: String) -> Bool { perms.contains { $0.threadId == threadId } }
 

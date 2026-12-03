@@ -31,18 +31,31 @@ struct PreText: View {
 
 enum DiffKind { case add, del, plain }
 
-/// Lines of a diff, colored; lazy so a long diff stays quick.
+/// One line of a diff: whether it was removed, added or kept, and its text (colored, for a language Syntax knows).
+struct DiffRow {
+    let kind: DiffKind
+    let text: AttributedString
+}
+
+/// Lines of a diff, as T3 Code and GitHub show them: a red or green tint and a −/+ in the margin for removed and
+/// added lines, the code itself in its syntax colors. Lazy so a long diff stays quick.
 struct DiffLinesView: View {
-    let lines: [(String, DiffKind)]
+    let lines: [DiffRow]
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                Text(l.0.isEmpty ? " " : l.0)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundColor(l.1 == .add ? Palette.add : l.1 == .del ? Palette.del : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .background(l.1 == .add ? Palette.add.opacity(0.08) : l.1 == .del ? Palette.del.opacity(0.08) : Color.clear)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(l.kind == .add ? "+" : l.kind == .del ? "−" : " ")
+                        .foregroundColor(l.kind == .add ? Palette.add : l.kind == .del ? Palette.del : .clear)
+                        .frame(width: 9)
+                    Text(l.text.characters.isEmpty ? AttributedString(" ") : l.text)
+                        .foregroundColor(Theme.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(.callout, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 0.5)
+                .background(l.kind == .add ? Palette.add.opacity(0.10) : l.kind == .del ? Palette.del.opacity(0.10) : Color.clear)
             }
         }
         .textSelection(.enabled)
@@ -51,16 +64,59 @@ struct DiffLinesView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.line))
     }
 
-    /// An edit as "- old" / "+ new" lines (diffBlock() in app.js).
-    static func edit(_ old: String, _ new: String) -> [(String, DiffKind)] {
-        old.components(separatedBy: "\n").map { ("- \($0)", .del) } + new.components(separatedBy: "\n").map { ("+ \($0)", .add) }
+    /// An Edit tool call as a diff of the file at `path`: only the lines that changed are red or green, all of
+    /// them colored as the file's language.
+    static func edit(_ old: String, _ new: String, path: String) -> [DiffRow] {
+        let lang = Syntax.languageName(forPath: path)
+        let oldLines = Syntax.highlightLines(old, language: lang)
+        let newLines = Syntax.highlightLines(new, language: lang)
+        return EditDiff.lines(old: old, new: new).map { l in
+            let tokens = l.kind == .add ? newLines[l.index] : oldLines[l.index]
+            return DiffRow(kind: l.kind == .add ? .add : l.kind == .del ? .del : .plain, text: SyntaxColors.line(tokens))
+        }
     }
 
     /// `git diff` output, colored like the Changes panel.
-    static func git(_ diff: String) -> [(String, DiffKind)] {
+    static func git(_ diff: String) -> [DiffRow] {
         diff.components(separatedBy: "\n").map { l in
-            (l, l.hasPrefix("+") && !l.hasPrefix("+++") ? .add : l.hasPrefix("-") && !l.hasPrefix("---") ? .del : .plain)
+            let kind: DiffKind = l.hasPrefix("+") && !l.hasPrefix("+++") ? .add : l.hasPrefix("-") && !l.hasPrefix("---") ? .del : .plain
+            // the +, - or space git puts first is drawn in the margin instead
+            var text = AttributedString(kind != .plain || l.hasPrefix(" ") ? String(l.dropFirst()) : l)
+            if l.hasPrefix("@@") || l.hasPrefix("diff ") || l.hasPrefix("+++") || l.hasPrefix("---") || l.hasPrefix("index ") {
+                text[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.secondaryText
+            }
+            return DiffRow(kind: kind, text: text)
         }
+    }
+}
+
+/// Code in the syntax colors (Theme.syntax), for the tool rows.
+enum SyntaxColors {
+    static func line(_ tokens: [SyntaxToken]) -> AttributedString {
+        var out = AttributedString()
+        for t in tokens {
+            var run = AttributedString(t.text)
+            if let c = Theme.syntax[t.kind] { run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = c }
+            out.append(run)
+        }
+        return out
+    }
+}
+
+/// A file Claude wrote (a Write tool call): its first lines, colored as its language, in a code box.
+struct WrittenFileView: View {
+    let path: String
+    let content: String
+    var body: some View {
+        let shown = ClientText.firstLines(content, 60)
+        Text(shown.isEmpty ? AttributedString(" ") : CodeBlockView.colored(shown, Syntax.languageName(forPath: path)))
+            .font(.system(.callout, design: .monospaced))
+            .foregroundColor(Theme.text)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Palette.codeBackground))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.line))
     }
 }
 
@@ -105,15 +161,15 @@ struct ToolInputView: View {
                 if showDescription, !input.text("description").isEmpty { Text(input.text("description")).font(.caption).foregroundStyle(Theme.secondaryText) }
             case "Edit":
                 pathLabel
-                DiffLinesView(lines: DiffLinesView.edit(input.text("old_string"), input.text("new_string")))
+                DiffLinesView(lines: DiffLinesView.edit(input.text("old_string"), input.text("new_string"), path: input.text("file_path")))
             case "MultiEdit":
                 pathLabel
                 ForEach(Array((input.objectValue?["edits"]?.arrayValue ?? []).enumerated()), id: \.offset) { _, e in
-                    DiffLinesView(lines: DiffLinesView.edit(e.text("old_string"), e.text("new_string")))
+                    DiffLinesView(lines: DiffLinesView.edit(e.text("old_string"), e.text("new_string"), path: input.text("file_path")))
                 }
             case "Write":
                 pathLabel
-                PreText(text: ClientText.firstLines(input.text("content"), 60))
+                WrittenFileView(path: input.text("file_path"), content: input.text("content"))
             case "ExitPlanMode":
                 MarkdownView(text: input.text("plan"))
             default:
@@ -348,6 +404,63 @@ struct NewThreadPlaceholder: View {
     }
 }
 
+/// Tells whether the scroll view it's in is more than `threshold` points from its end. It watches the AppKit scroll
+/// view directly (every scroll, and the content growing or shrinking): SwiftUI's geometry reports don't follow
+/// scrolling with the mouse or trackpad reliably.
+struct ScrollEndWatcher: NSViewRepresentable {
+    let threshold: CGFloat
+    let onChange: (Bool) -> Void
+
+    final class Probe: NSView {
+        var threshold: CGFloat = 240
+        var onChange: ((Bool) -> Void)?
+        private var last: Bool?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let scroll = enclosingScrollView else { return }
+            let clip = scroll.contentView
+            clip.postsBoundsChangedNotifications = true
+            observers.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip,
+                                                                    queue: .main) { [weak self] _ in self?.check() })
+            if let doc = scroll.documentView {
+                doc.postsFrameChangedNotifications = true
+                observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: doc,
+                                                                        queue: .main) { [weak self] _ in self?.check() })
+            }
+            check()
+        }
+
+        func check() {
+            guard let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
+            let visible = scroll.contentView.bounds
+            let fromEnd = doc.isFlipped ? doc.frame.height - visible.maxY : visible.minY
+            let away = fromEnd > threshold
+            guard away != last else { return }
+            last = away
+            DispatchQueue.main.async { [weak self] in self?.onChange?(away) }
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let p = Probe()
+        p.threshold = threshold
+        p.onChange = onChange
+        return p
+    }
+
+    func updateNSView(_ p: Probe, context: Context) {
+        p.threshold = threshold
+        p.onChange = onChange
+        p.check()
+    }
+}
+
 // MARK: - the work log
 
 /// "Worked for 5.3s ⌄", or while Claude works "Working for 12s ⌄  Running a command…": opens and closes the
@@ -567,6 +680,8 @@ struct ConversationView: View {
     @State private var pinned = false
     /// Your message was sent but hasn't shown up yet; when it does, it's scrolled to the top.
     @State private var pendingTop = false
+    /// Scrolled up, away from the end: shows the ↓ button above the message box.
+    @State private var awayFromEnd = false
 
     var body: some View {
         let s = model.s
@@ -603,6 +718,10 @@ struct ConversationView: View {
                         content(outer.size.height)
                         Color.clear.frame(height: 1).id("bottom")
                     }
+                    // how far from the end the view is, read from the scroll view itself (on every scroll)
+                    .background(ScrollEndWatcher(threshold: 240) { away in
+                        if away != awayFromEnd { awayFromEnd = away }
+                    })
                     .background(GeometryReader { g in
                         let f = g.frame(in: .named("conversation"))
                         Color.clear.preference(key: ContentMetricsKey.self, value: ContentMetrics(top: f.minY, bottom: f.maxY, height: f.height))
@@ -615,6 +734,32 @@ struct ConversationView: View {
                 }
                 .scrollContentBackground(.hidden)
                 .coordinateSpace(name: "conversation")
+                // ↓ above the message box while you're up in the conversation: back to the very end, following again
+                .overlay(alignment: .bottom) {
+                    if awayFromEnd {
+                        Button {
+                            pinned = false
+                            stick = true
+                            DispatchQueue.main.async {
+                                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(Theme.chat))
+                                .overlay(Circle().strokeBorder(Theme.border))
+                                .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Scroll to the end")
+                        .padding(.bottom, 10)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: awayFromEnd)
                 .onPreferenceChange(ContentMetricsKey.self) { m in
                     let fromBottom = m.bottom - outer.size.height
                     let grew = abs(m.height - lastHeight) > 0.5
@@ -622,6 +767,7 @@ struct ConversationView: View {
                     // following. (Growth at the bottom leaves the top where it is; a shrink can move it.)
                     if m.top > lastTop + 2 && m.height >= lastHeight - 0.5 { stick = false }
                     if fromBottom < 80 { stick = true }          // back at the bottom: follow again
+
                     lastTop = m.top
                     lastHeight = m.height
                     // new content while following (an answer streaming in, a tool card, the activity): keep up;

@@ -70,6 +70,11 @@ final class AppModel: ObservableObject {
     @Published var collapsed = Set<String>()
     /// Projects whose "Archived" list is open in the sidebar (closed by default).
     @Published var archiveOpen = Set<String>()
+    /// ⌘K: the search panel is open, and what it found for what's typed (recent threads when nothing is).
+    @Published var searchOpen = false
+    @Published private(set) var searchResults: [ThreadSearch.Hit] = []
+    @Published private(set) var searchDone = false
+    private var searchSerial = 0
     /// Each project's git branch ("main", "detached at 1a2b3c4"); no entry for a folder that isn't a repository.
     @Published private(set) var branches: [String: String] = [:]
     /// The thread highlighted in the sidebar; set at once on a click, before the thread has loaded.
@@ -329,6 +334,55 @@ final class AppModel: ObservableObject {
             withTransaction(t) { _ = collapsed.remove(pid) }
         }
         openThread(id)
+    }
+
+    // MARK: ⌘K search
+
+    func openSearch() {
+        searchResults = []
+        searchDone = false
+        searchOpen = true
+        search("")
+    }
+
+    func closeSearch() {
+        searchOpen = false
+        searchSerial += 1   // a search still on its way is dropped
+    }
+
+    /// Searches as the user types: waits a moment for the next key, and only the latest answer is shown.
+    func search(_ query: String) {
+        searchSerial += 1
+        let mine = searchSerial
+        let enc = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let api = self.api
+        Task { @MainActor [weak self] in
+            if !enc.isEmpty { try? await Task.sleep(nanoseconds: 120_000_000) }
+            guard let self, mine == self.searchSerial else { return }
+            self.background({ try api.request("GET", "/api/search?q=\(enc)") }, failed: { _ in }) { [weak self] v in
+                guard let self, mine == self.searchSerial else { return }
+                searchResults = (v.objectValue?["results"]?.arrayValue ?? []).map(ThreadSearch.Hit.init(raw:))
+                searchDone = true
+            }
+        }
+    }
+
+    /// Opens a thread picked in the search: its project unfolded (and its Archived list, if it's archived there).
+    func openSearchHit(_ hit: ThreadSearch.Hit) {
+        closeSearch()
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            collapsed.remove(hit.projectId)
+            if hit.archived { archiveOpen.insert(hit.projectId) }
+        }
+        openThread(hit.threadId)
+    }
+
+    /// Pins a project to the top of the sidebar, or unpins it.
+    func setPinned(_ projectId: String, _ pinned: Bool) {
+        let api = self.api
+        background({ try api.request("PATCH", "/api/projects/\(projectId)", ["pinned": .bool(pinned)]) }) { _ in }
     }
 
     /// Archives a thread (out of its project's list, kept under "Archived") or brings it back.

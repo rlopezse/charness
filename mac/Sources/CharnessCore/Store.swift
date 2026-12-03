@@ -30,6 +30,12 @@ public struct Project: Equatable {
     public var id: String { get { raw["id"]?.stringValue ?? "" } set { raw["id"] = .string(newValue) } }
     public var name: String { get { raw["name"]?.stringValue ?? "" } set { raw["name"] = .string(newValue) } }
     public var path: String { get { raw["path"]?.stringValue ?? "" } set { raw["path"] = .string(newValue) } }
+    /// When it was pinned to the top of the sidebar (ms since 1970); nil if it isn't. Stored only while pinned, so
+    /// other projects are saved exactly as before.
+    public var pinnedAt: Double? {
+        get { raw["pinnedAt"]?.doubleValue }
+        set { raw["pinnedAt"] = newValue.map(JSONValue.number) }
+    }
 }
 
 /// A chat thread's settings and totals (its messages live in threads/<id>.json). Named ChatThread to keep

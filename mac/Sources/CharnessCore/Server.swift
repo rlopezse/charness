@@ -530,6 +530,31 @@ public final class CharnessServer: @unchecked Sendable {
             for p in projects { if let b = GitHead.branch(atFolder: p.path) { branches[p.id] = .string(b) } }
             return (200, ["branches": .object(branches)])
         }
+        // ⌘K: threads by title and by what was said in them (ThreadSearch): ?q=words → {results: [hit]}
+        if method == "GET" && path == "/api/search" {
+            let query = String((req.query("q") ?? "").prefix(200))
+            let (threads, projectIds) = q.sync { (store.state.threads, Set(store.state.projects.map(\.id))) }
+            let files = self.store
+            let hits = ThreadSearch.search(query, threads: threads.filter { projectIds.contains($0.projectId) },
+                                           messages: { (try? files.thread($0).messages) ?? [] })
+            return (200, ["results": .array(hits.map(\.json))])
+        }
+        // pin a project to the top of the sidebar, or unpin it: {pinned: true | false}
+        if method == "PATCH", let m = CharnessServer.match(path, "/api/projects/"), m.sub == nil {
+            let b = try body(req)
+            guard case .bool(let pinned)? = b["pinned"] else { throw Fail(code: 400, message: "pinned: true or false") }
+            return try q.sync {
+                guard var project = store.state.projects.first(where: { $0.id == m.id }) else { throw Fail(code: 404, message: "no such project") }
+                if pinned { if project.pinnedAt == nil { project.pinnedAt = nowMs() } } else { project.pinnedAt = nil }
+                let updated = project
+                try store.updateState { s in
+                    var projects = s.projects
+                    if let i = projects.firstIndex(where: { $0.id == updated.id }) { projects[i] = updated; s.projects = projects }
+                }
+                broadcast(["type": "state"])
+                return (200, .object(updated.raw))
+            }
+        }
         if let m = CharnessServer.match(path, "/api/projects/"), m.sub == nil {
             return try q.sync {
                 guard let project = store.state.projects.first(where: { $0.id == m.id }) else { throw Fail(code: 404, message: "no such project") }

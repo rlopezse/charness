@@ -44,4 +44,5 @@ Adding behavior usually means touching a route in `mac/Sources/CharnessCore/Serv
 ## Working rules
 
 - Never suggest or offer to delete branches (local or remote). Only delete one if the user explicitly asks.
+- Whenever a feature or an improvement is pushed, bump the app version in the same commit: `APP_VERSION` in `scripts/make-mac-app.sh` (it sets the bundle's `CFBundleShortVersionString` and `CFBundleVersion`). A new feature raises the minor number (1.0.0 → 1.1.0), an improvement or fix the patch number (1.1.0 → 1.1.1). Several changes pushed together get one bump: the biggest that applies.
 - When the user says "reboot server" (or "restart the server"): the server runs inside Charness.app, so quit the app and open it again (rebuild it first with `./scripts/make-mac-app.sh` if the code changed). Don't ask first.
