@@ -7,11 +7,16 @@ files read and edited…) fold under it, and under "Worked for 5.3s" once it's d
 the exact command and output.
 
 * **Sidebar:** each project with its git branch and its threads; threads are named from their first message,
-  and the × archives one (kept under "Archived", to restore or delete). ⌃Tab / ⌃⇧Tab move between threads.
+  and the × archives one (kept under "Archived", to restore or delete). Pin a project to keep it on top (the pin
+  on hover, or right-click). ⌃Tab / ⌃⇧Tab move between threads.
+* **Search (⌘K):** finds a thread by its title or by anything said in it, across all projects (case and
+  accents don't matter); with nothing typed it lists recent threads. ↑ ↓ and ↩ to open one.
 * **Replies:** Markdown with selectable text, code colored like T3 Code (JS/TS, JSON, HTML, CSS, SQL), and the
-  site's icon before `https` links.
+  site's icon before `https` links. Files Claude reads, writes or edits show in the same colors (with line
+  numbers for reads), edits as a diff: only the changed lines in red and green.
 * **Notifications** when Claude finishes or needs your approval in a thread you aren't looking at.
-* **Attachments:** the **+** menu under the message box (⌘U), or drop files on the conversation: files of any
+* **Attachments:** the **+** menu under the message box (⌘U), drop files on the conversation, or paste (⌘V)
+  files copied in Finder or a picture such as a screenshot (attached as a PNG): files of any
   kind (up to 10 per message, 25 MB each). They are stored per thread in `~/.charness/uploads/<thread>/` (not
   in your project), Claude gets read access to that folder and their paths, and they are deleted with the
   thread. Messages are sent on one line (extra spaces, tabs and line breaks go; code between ``` is kept).
@@ -37,7 +42,7 @@ Mac with the same kind of chip.
 
 Open it, add a project folder (the **+** next to "Projects" in the sidebar, ⌘O, or drop a folder on the
 sidebar), start a thread and chat. **Cmd-Q (or Dock → Quit) stops it.** Closing the window keeps it running;
-clicking the Dock icon brings the same window back. ⌘N new thread, ⌃Tab / ⌃⇧Tab next / previous thread,
+clicking the Dock icon brings the same window back. ⌘N new thread, ⌘K search, ⌃Tab / ⌃⇧Tab next / previous thread,
 ⌘U attach files, ⌥⌘1 / ⌥⌘2 Changes / Network, ⌘R reload. Links in chats open in your default browser.
 Notifications only work in the built app (not when run from Xcode); macOS asks once to allow them.
 
@@ -161,6 +166,8 @@ mac/              Swift package (no third-party packages)
                            Markdown.swift              Markdown for the screens
                            Syntax.swift                code colors (JS/TS, JSON, HTML, CSS, SQL)
                            GitHead.swift               a project's branch, from .git/HEAD
+                           Search.swift                ⌘K thread search, and edits as line diffs
+                           ReadOutput.swift            a Read tool's output: line numbers apart from the code
                            Favicon.swift               which links get a site icon, and where it is
                            ShellPath.swift             the login shell's PATH
   Sources/Charness       the macOS app: the server in-process + SwiftUI screens (Theme.swift: colors and

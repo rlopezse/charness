@@ -103,6 +103,42 @@ enum SyntaxColors {
     }
 }
 
+/// A file Claude read (a Read tool call): its line numbers in gray and the code in its colors, as an editor shows
+/// it. Whatever Claude Code added after the file stays plain under it.
+struct ReadFileView: View {
+    let path: String
+    let file: ReadOutput.Parsed
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Self.numbered(file, language: Syntax.languageName(forPath: path)))
+                .font(.system(.callout, design: .monospaced))
+                .foregroundColor(Theme.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Palette.codeBackground))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.line))
+            if !file.rest.isEmpty { PreText(text: file.rest) }
+        }
+    }
+
+    /// Each line as "  12  code": the number right-aligned in gray, so it stays with its line when a long one wraps.
+    static func numbered(_ file: ReadOutput.Parsed, language: String) -> AttributedString {
+        let lines = Syntax.highlightLines(file.code, language: language)
+        let width = file.numbers.map(\.count).max() ?? 1
+        var out = AttributedString()
+        for (i, n) in file.numbers.enumerated() {
+            if i > 0 { out.append(AttributedString("\n")) }
+            var num = AttributedString(String(repeating: " ", count: width - n.count) + n + "  ")
+            num[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.secondaryText
+            out.append(num)
+            if i < lines.count { out.append(SyntaxColors.line(lines[i])) }
+        }
+        return out
+    }
+}
+
 /// A file Claude wrote (a Write tool call): its first lines, colored as its language, in a code box.
 struct WrittenFileView: View {
     let path: String
@@ -257,7 +293,12 @@ struct ToolCardView: View {
                         Text(call.status == "error" ? "Error" : "Output")
                             .font(Theme.font(Theme.uiSize - 1.5, weight: .medium))
                             .foregroundStyle(call.status == "error" ? Palette.del : Theme.secondaryText)
-                        PreText(text: out.count > 4000 ? String(out.prefix(4000)) + "\n…" : out)
+                        let shown = out.count > 4000 ? String(out.prefix(4000)) + "\n…" : out
+                        if call.name == "Read", call.status != "error", let file = ReadOutput.parse(shown) {
+                            ReadFileView(path: call.input.text("file_path"), file: file)
+                        } else {
+                            PreText(text: shown)
+                        }
                     }
                 }
                 .padding(.leading, 23)   // lines up with the title, past the icon
