@@ -499,6 +499,34 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// A picture pasted into the message box (a screenshot, say): saved as a PNG in a private temporary folder
+    /// (0700, files 0600) and attached like a dropped file. True when the paste was handled (even if it failed).
+    @discardableResult
+    func pasteImage(_ png: Data) -> Bool {
+        guard s.current != nil, uploading == nil else { return false }
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("Charness pasted", isDirectory: true)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+            let base = "Pasted image \(f.string(from: Date()))"
+            var url = dir.appendingPathComponent(base + ".png")
+            var n = 2
+            while fm.fileExists(atPath: url.path) {
+                url = dir.appendingPathComponent("\(base) \(n).png")
+                n += 1
+            }
+            try png.write(to: url, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            attach([url])
+        } catch {
+            showToast("Couldn't paste the image: \(error.localizedDescription)")
+        }
+        return true
+    }
+
     func removeAttachment(_ a: Attachment) { attachments.removeAll { $0.id == a.id } }
 
     /// Send (or Stop while Claude works), as onSendClick() in app.js.

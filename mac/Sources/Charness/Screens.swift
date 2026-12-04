@@ -769,7 +769,8 @@ struct ComposerView: View {
             HStack(alignment: .bottom, spacing: 6) {
                 ZStack(alignment: .topLeading) {
                     ComposerTextView(text: $model.draft, height: $height, enabled: t != nil,
-                                     focusRequest: model.focusRequest, onSend: { model.sendOrStop() })
+                                     focusRequest: model.focusRequest, onSend: { model.sendOrStop() },
+                                     onPasteFiles: { model.dropFiles($0) }, onPasteImage: { model.pasteImage($0) })
                     if model.draft.isEmpty {
                         Text(t == nil ? "Loading…" : "Ask Charness")
                             .font(Theme.font(Theme.userSize))
@@ -1022,16 +1023,37 @@ struct ComposerTextView: NSViewRepresentable {
     var enabled: Bool
     var focusRequest: Int
     var onSend: () -> Void
+    /// Files or a picture pasted (⌘V) instead of text: true when they were taken as attachments.
+    var onPasteFiles: ([URL]) -> Bool = { _ in false }
+    var onPasteImage: (Data) -> Bool = { _ in false }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        // a text view in a scroll view, as NSTextView.scrollableTextView() makes one, but of our own class (for paste)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 32))
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
-        guard let tv = scroll.documentView as? NSTextView else { return scroll }
+        let size = scroll.contentSize
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(containerSize: NSSize(width: size.width, height: .greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        let tv = PasteTextView(frame: NSRect(origin: .zero, size: size), textContainer: container)
+        tv.minSize = NSSize(width: 0, height: size.height)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        scroll.documentView = tv
+        let c = context.coordinator
+        tv.onPasteFiles = { [weak c] urls in c?.parent.onPasteFiles(urls) ?? false }
+        tv.onPasteImage = { [weak c] png in c?.parent.onPasteImage(png) ?? false }
         tv.delegate = context.coordinator
         tv.isRichText = false
         tv.importsGraphics = false
@@ -1098,6 +1120,42 @@ struct ComposerTextView: NSViewRepresentable {
             let clamped = min(max(h, 32), 220)
             if abs(parent.height - clamped) > 0.5 { parent.height = clamped }
         }
+    }
+}
+
+/// The message box's text view: ⌘V (or Paste in its menu) with files copied in Finder attaches them, and with a
+/// picture (a screenshot, an image copied from a page) attaches it as a PNG. Text pastes as usual; when the
+/// clipboard has both text and a picture (as Word or Pages put there), it's text.
+final class PasteTextView: NSTextView {
+    var onPasteFiles: (([URL]) -> Bool)?
+    var onPasteImage: ((Data) -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        if let urls = Self.fileURLs(pb), !urls.isEmpty, onPasteFiles?(urls) == true { return }
+        if pb.string(forType: .string) == nil, let png = Self.png(pb), onPasteImage?(png) == true { return }
+        super.paste(sender)
+    }
+
+    /// Paste stays on for a clipboard with only a picture or files (a plain-text view would turn it off).
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) && isEditable {
+            let pb = NSPasteboard.general
+            if Self.fileURLs(pb)?.isEmpty == false || pb.canReadObject(forClasses: [NSImage.self], options: nil) { return true }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    static func fileURLs(_ pb: NSPasteboard) -> [URL]? {
+        pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+    }
+
+    /// The clipboard's picture as PNG: as it is if it's a PNG already, converted from TIFF or any other image.
+    static func png(_ pb: NSPasteboard) -> Data? {
+        if let data = pb.data(forType: .png) { return data }
+        let tiff = pb.data(forType: .tiff) ?? NSImage(pasteboard: pb)?.tiffRepresentation
+        guard let tiff, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
     }
 }
 

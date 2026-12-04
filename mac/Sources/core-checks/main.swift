@@ -868,6 +868,16 @@ do {
     let bigNew = (0..<600).map { "line \(($0 * 7 + 1) % 600)" }.joined(separator: "\n")
     check("a huge edit doesn't stall: shown as removed then added", EditDiff.lines(old: bigOld, new: bigNew).count == 1200)
 
+    // Read rows: the line numbers taken apart from the code
+    let readOut = "     1→const a = 1\n     2→\n     3→\tlet b = `x`\n\n<system-reminder>\nnote\n</system-reminder>\n"
+    check("Read output: numbers and code apart, tabs in the code kept, the note after it kept",
+          ReadOutput.parse(readOut) == ReadOutput.Parsed(numbers: ["1", "2", "3"], code: "const a = 1\n\n\tlet b = `x`",
+                                                         rest: "<system-reminder>\nnote\n</system-reminder>"))
+    check("Read output: older tab style, big numbers, and anything else left alone",
+          ReadOutput.parse("  998\tx\n  999\ty") == ReadOutput.Parsed(numbers: ["998", "999"], code: "x\ny", rest: "")
+          && ReadOutput.parse("File does not exist.") == nil && ReadOutput.parse("") == nil
+          && ReadOutput.parse("12 apples→ no") == nil && ReadOutput.parse("→x") == nil)
+
     // ⌘K search
     func th(_ id: String, _ title: String, _ at: Double, archived: Bool = false) -> ChatThread {
         var t = ChatThread(raw: ["id": .string(id), "projectId": "p", "title": .string(title), "updatedAt": .number(at)])
