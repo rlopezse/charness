@@ -6,14 +6,24 @@ While Claude works, its reply shows "Working for 12s" and what it's doing right 
 files read and edited…) fold under it, and under "Worked for 5.3s" once it's done, each one opening to show
 the exact command and output.
 
-* **Sidebar:** each project with its git branch and its threads; threads are named from their first message,
-  and the × archives one (kept under "Archived", to restore or delete). Pin a project to keep it on top (the pin
+* **Sidebar:** each project with its git branch and its threads; threads are named from their first message
+  (double-click the name in the header to rename one: letters, numbers and spaces, up to 100 characters),
+  and the × settles one (kept under "Settled", above your name at the bottom of the sidebar, as in T3 Code: to
+  open, restore or delete). Pin a project to keep it on top (the pin
   on hover, or right-click). ⌃Tab / ⌃⇧Tab move between threads.
 * **Search (⌘K):** finds a thread by its title or by anything said in it, across all projects (case and
   accents don't matter); with nothing typed it lists recent threads. ↑ ↓ and ↩ to open one.
 * **Replies:** Markdown with selectable text, code colored like T3 Code (JS/TS, JSON, HTML, CSS, SQL), and the
   site's icon before `https` links. Files Claude reads, writes or edits show in the same colors (with line
   numbers for reads), edits as a diff: only the changed lines in red and green.
+* **What a turn changed:** in a git project, a card under Claude's reply lists the files the turn changed
+  (+/− for each; click one for its diff), as T3 Code does. It comes from git snapshots taken before and after
+  the turn, kept in `~/.charness/checkpoints/<thread>/` (deleted with the thread), never in your repo.
+* **Effort:** the model menu under the message box ends with a row to set how hard Claude thinks in that thread
+  (Claude Code's `--effort`: Low, Medium, High, Extra high, Max, only the levels the model takes), as in the Claude
+  app. The model's default (Medium on these models) is picked until you choose another.
+* **Light or dark:** the sun / moon button in the toolbar switches the app (kept for next time); right-click it
+  to match macOS again.
 * **Notifications** when Claude finishes or needs your approval in a thread you aren't looking at.
 * **Attachments:** the **+** menu under the message box (⌘U), drop files on the conversation, or paste (⌘V)
   files copied in Finder or a picture such as a screenshot (attached as a PNG): files of any
@@ -67,9 +77,9 @@ Try it without any model or key (a built-in mock Claude): `open -a Charness --ar
 | A cloned repo changing Claude's behaviour | Project `CLAUDE.md` / `.claude/settings.json` (hooks, env…) are **always loaded** for every project, so only add folders you trust. Your user-level `~/.claude` settings and hooks are not loaded. |
 | Accidents | **New threads start in "Auto-accept edits & commands"**: Charness approves file edits and shell commands itself (other tools still ask, the egress guard still applies), so only add projects you're happy for Claude to run anything in, or switch a thread to "Ask first" in the menu under the message box. "Full access (no prompts)" does not exist unless the app is started with `HARNESS_ALLOW_FULL_ACCESS=1`. `AskUserQuestion` is disabled so every question is a normal chat message. |
 | The app's own connections | Besides Claude Code (behind the guard), the app connects out for one thing: the icon of a site an `https` link in a reply points to, asked of that site only (never an icon service), without cookies, 5 s and a size limit, remembered so a site is asked about once (a site without an icon, once a week). The site learns your IP address when its link shows up. |
-| Third-party code | None: no packages, no frameworks beyond Apple's, no analytics. The git panel runs read-only git with `fsmonitor` and external diff/textconv disabled. |
+| Third-party code | None: no packages, no frameworks beyond Apple's, no analytics. Git runs with `fsmonitor` and external diff/textconv disabled, and never writes to your repo (the turn snapshots go to Charness's own folder). |
 | A tampered Claude Code download | The build pins Claude Code's SHA-512 and refuses anything else. |
-| Data at rest | `~/.charness` (dirs `0700`, files `0600`): projects, threads, access token. Archived threads are kept until you delete them; delete a thread/project in the app and its file is removed. Site icons are cached in `~/Library/Caches/local.charness.app/favicons`. |
+| Data at rest | `~/.charness` (dirs `0700`, files `0600`): projects, threads, access token. Settled threads are kept until you delete them; delete a thread/project in the app and its file is removed. Site icons are cached in `~/Library/Caches/local.charness.app/favicons`. |
 
 ## What it cannot promise (please read)
 
@@ -168,6 +178,7 @@ mac/              Swift package (no third-party packages)
                            GitHead.swift               a project's branch, from .git/HEAD
                            Search.swift                ⌘K thread search, and edits as line diffs
                            ReadOutput.swift            a Read tool's output: line numbers apart from the code
+                           Checkpoints.swift           git snapshots around each turn, and what it changed
                            Favicon.swift               which links get a site icon, and where it is
                            ShellPath.swift             the login shell's PATH
   Sources/Charness       the macOS app: the server in-process + SwiftUI screens (Theme.swift: colors and

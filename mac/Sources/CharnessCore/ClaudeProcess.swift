@@ -25,6 +25,8 @@ public struct ClaudeLaunch {
     public var executableArgs: [String] = []
     public var cwd: String
     public var model: String?
+    /// Claude Code's --effort (low | medium | high | xhigh | max); nil or "" for the model's default.
+    public var effort: String?
     /// default | acceptEdits | plan | bypassPermissions
     public var permissionMode: String = "default"
     /// Session to continue, so context carries over between turns.
@@ -45,6 +47,7 @@ public struct ClaudeLaunch {
     public var arguments: [String] {
         var a = executableArgs + ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"]
         if let m = model, !m.isEmpty { a.append("--model=\(m)") }
+        if let e = effort, !e.isEmpty { a.append("--effort=\(e)") }
         a.append("--permission-prompt-tool=stdio")
         if let r = resume, !r.isEmpty { a.append("--resume=\(r)") }
         if !disallowedTools.isEmpty { a.append("--disallowedTools=\(disallowedTools.joined(separator: ","))") }

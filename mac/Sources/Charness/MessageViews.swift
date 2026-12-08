@@ -103,6 +103,151 @@ enum SyntaxColors {
     }
 }
 
+/// What the turn changed in the project, as T3 Code shows it under a reply: "3 files changed  +42 −7", then each
+/// file with its counts. Click a file to see its diff, in the file's colors. From git snapshots taken before and
+/// after the turn (Checkpoints), so it shows what really changed on disk, by any tool.
+struct TurnChangesCard: View {
+    let changes: TurnChanges
+    /// Prefix of the keys that remember which files are open (in openTools, like the tool rows).
+    let key: String
+    let openTools: Set<String>
+    let toggleTool: (String) -> Void
+
+    var body: some View {
+        let count = changes.files.count + changes.more
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(Theme.secondaryText)
+                Text(count == 1 ? "1 file changed" : "\(count) files changed")
+                    .font(Theme.font(Theme.uiSize, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                DiffCounts(additions: changes.additions, deletions: changes.deletions)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            ForEach(changes.files, id: \.path) { f in
+                let open = openTools.contains(key + ":" + f.path)
+                Rectangle().fill(Theme.border).frame(height: 1)
+                ChangedFileRow(file: f, open: open) { toggleTool(key + ":" + f.path) }
+                if open {
+                    ChangedFileDiff(file: f)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                }
+            }
+            if changes.more > 0 {
+                Rectangle().fill(Theme.border).frame(height: 1)
+                Text("and \(changes.more) more (see the Changes panel)")
+                    .font(Theme.font(Theme.uiSize - 1))
+                    .foregroundStyle(Theme.secondaryText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.chat))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.border))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// "+42 −7" in green and red.
+struct DiffCounts: View {
+    let additions: Int
+    let deletions: Int
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("+\(additions)").foregroundStyle(Palette.add)
+            Text("−\(deletions)").foregroundStyle(Palette.del)
+        }
+        .font(.system(size: Theme.uiSize - 1, design: .monospaced))
+        .monospacedDigit()
+    }
+}
+
+/// One changed file: open/closed chevron, A / M / D, its folder in gray and its name, and its counts.
+struct ChangedFileRow: View {
+    let file: TurnChanges.File
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let parts = file.path.split(separator: "/", omittingEmptySubsequences: false)
+        let name = parts.last.map(String.init) ?? file.path
+        let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") + "/" : ""
+        HStack(spacing: 8) {
+            Image(systemName: open ? "chevron.down" : "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: 10)
+            Text(file.status == "added" ? "A" : file.status == "deleted" ? "D" : "M")
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(file.status == "added" ? Palette.add : file.status == "deleted" ? Palette.del : Palette.warn)
+                .frame(width: 12)
+            (Text(folder).foregroundColor(Theme.secondaryText) + Text(name).foregroundColor(Theme.text))
+                .font(Theme.font(Theme.uiSize - 0.5))
+                .lineLimit(1)
+                .truncationMode(.head)
+            Spacer(minLength: 8)
+            if file.binary {
+                Text("binary").font(Theme.font(Theme.uiSize - 1.5)).foregroundStyle(Theme.secondaryText)
+            } else {
+                DiffCounts(additions: file.additions, deletions: file.deletions)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .help(file.path)
+    }
+}
+
+/// A changed file's diff: the changed lines in red and green and the lines around them, all in the file's
+/// colors; "@@" lines in gray say where each part is.
+struct ChangedFileDiff: View {
+    let file: TurnChanges.File
+
+    var body: some View {
+        let rows = Self.rows(file)
+        VStack(alignment: .leading, spacing: 6) {
+            if !rows.isEmpty { DiffLinesView(lines: rows) }
+            if file.binary {
+                Text("Binary file: no diff to show.")
+                    .font(Theme.font(Theme.uiSize - 1)).foregroundStyle(Theme.secondaryText)
+            } else if rows.isEmpty && !file.cut {
+                Text("Only the file's mode changed.")
+                    .font(Theme.font(Theme.uiSize - 1)).foregroundStyle(Theme.secondaryText)
+            }
+            if file.cut {
+                Text(rows.isEmpty ? "This diff is too long to show here: see the Changes panel."
+                                  : "The rest of this diff is too long to show here: see the Changes panel.")
+                    .font(Theme.font(Theme.uiSize - 1)).foregroundStyle(Theme.secondaryText)
+            }
+        }
+    }
+
+    static func rows(_ file: TurnChanges.File) -> [DiffRow] {
+        let lang = Syntax.languageName(forPath: file.path)
+        func code(_ text: String) -> AttributedString { SyntaxColors.line(Syntax.highlight(text, language: lang)) }
+        func gray(_ text: String) -> AttributedString {
+            var a = AttributedString(text)
+            a[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.secondaryText
+            return a
+        }
+        return PatchLine.parse(file.patch).compactMap { line in
+            switch line {
+            case .hunk(let t): return DiffRow(kind: .plain, text: gray(t))
+            case .same(let t): return DiffRow(kind: .plain, text: code(t))
+            case .del(let t): return DiffRow(kind: .del, text: code(t))
+            case .add(let t): return DiffRow(kind: .add, text: code(t))
+            case .note(let t): return t.hasPrefix("Binary files ") ? nil : DiffRow(kind: .plain, text: gray(t))
+            }
+        }
+    }
+}
+
 /// A file Claude read (a Read tool call): its line numbers in gray and the code in its colors, as an editor shows
 /// it. Whatever Claude Code added after the file stays plain under it.
 struct ReadFileView: View {
@@ -396,6 +541,12 @@ struct MessageRow: View, Equatable {
                     if !layout.answer.isEmpty { Color.clear.frame(height: 12) }
                 }
                 StepsView(items: layout.answer, openTools: openTools, toggleTool: toggleTool)
+                if let changes = TurnChanges(message: message) {
+                    TurnChangesCard(changes: changes,
+                                    key: "changes:" + (Self.firstToolId(layout.work) ?? Self.firstToolId(layout.answer) ?? ""),
+                                    openTools: openTools, toggleTool: toggleTool)
+                        .padding(.top, layout.answer.isEmpty && layout.work.isEmpty ? 0 : 14)
+                }
                 if let d = done {
                     // no dollar amount: on a subscription Claude Code's cost is only an API-price estimate (and it's
                     // the session's running total, not this reply's)

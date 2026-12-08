@@ -272,6 +272,7 @@ public final class CharnessServer: @unchecked Sendable {
             missingClaude = exe == nil
             var launch = ClaudeLaunch(executable: exe ?? "claude", cwd: project.path)
             launch.model = model
+            launch.effort = thread.effort
             launch.permissionMode = mode.sdk
             launch.resume = thread.sessionId
             launch.environment = AgentEnvironment.build(guardPort: egress?.port, config.environment)
@@ -306,11 +307,18 @@ public final class CharnessServer: @unchecked Sendable {
         }
         broadcast(["type": "busy", "threadId": .string(id), "busy": true])
 
+        let folder = project.path
         Thread.detachNewThread { [weak self] in
             if missingClaude {
                 self?.q.sync { self?.emit(id, ["t": "error", "text": "Claude Code was not found. Rebuild the app with scripts/make-mac-app.sh (it puts Claude Code inside), or set HARNESS_CLAUDE_BIN to your claude binary."]) }
             } else {
+                // what the turn changed in the project, shown under the reply: snapshots before and after it
+                let before = self?.checkpoints.snapshot(thread: id, folder: folder)
                 turn.run()
+                if let self, let before, let after = checkpoints.snapshot(thread: id, folder: folder),
+                   let changes = checkpoints.changes(thread: id, folder: folder, from: before, to: after) {
+                    q.sync { self.emit(id, ["t": "changes", "changes": changes.json]) }
+                }
             }
             self?.finishRun(id)
         }
@@ -381,37 +389,15 @@ public final class CharnessServer: @unchecked Sendable {
 
     // MARK: git (read-only, hardened)
 
-    private func git(_ cwd: String, _ args: [String]) -> (ok: Bool, out: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: ClaudeLaunch.which("git", path: config.environment["PATH"]) ?? "/usr/bin/git")
-        p.arguments = ["-c", "core.fsmonitor=false", "-c", "core.pager=cat"] + args
-        p.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
-        var env = AgentEnvironment.base(config.environment)
-        env["GIT_OPTIONAL_LOCKS"] = "0"
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        p.environment = env
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return (false, "") }
-        var data = Data()
-        var tooBig = false
-        let reader = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            while true {
-                let chunk = out.fileHandleForReading.availableData
-                if chunk.isEmpty { break }
-                if data.count + chunk.count > 4 * 1024 * 1024 { tooBig = true; p.terminate() } else { data += chunk }
-            }
-            reader.signal()
-        }
-        let timedOut = reader.wait(timeout: .now() + 10) == .timedOut
-        if timedOut { p.terminate(); _ = reader.wait(timeout: .now() + 2) }
-        p.waitUntilExit()
-        let ok = !timedOut && !tooBig && p.terminationReason == .exit && p.terminationStatus == 0
-        return (ok, String(decoding: data, as: UTF8.self))
+    private var gitRunner: GitRunner {
+        GitRunner(executable: ClaudeLaunch.which("git", path: config.environment["PATH"]) ?? "/usr/bin/git",
+                  environment: AgentEnvironment.base(config.environment))
     }
+
+    private func git(_ cwd: String, _ args: [String]) -> (ok: Bool, out: String) { gitRunner.run(cwd, args) }
+
+    /// The turn's snapshots (Checkpoints): in ~/.charness/checkpoints/<thread>, never in the project's repo.
+    private var checkpoints: Checkpoints { Checkpoints(home: config.home, git: gitRunner) }
 
     private func gitChanges(_ cwd: String) -> JSONValue {
         guard git(cwd, ["rev-parse", "--is-inside-work-tree"]).ok else { return ["isRepo": false] }
@@ -561,7 +547,7 @@ public final class CharnessServer: @unchecked Sendable {
                 guard method == "DELETE" else { return nil }
                 let ids = store.state.threads.filter { $0.projectId == project.id }.map(\.id)
                 if ids.contains(where: { runs[$0] != nil }) { throw Fail(code: 409, message: "A thread is still running") }
-                for id in ids { try? store.deleteThreadFiles(id); uploads.removeAll(id) }
+                for id in ids { try? store.deleteThreadFiles(id); uploads.removeAll(id); checkpoints.removeAll(id) }
                 try store.updateState { s in
                     s.threads = s.threads.filter { $0.projectId != project.id }
                     s.projects = s.projects.filter { $0.id != project.id }   // the folder on disk is untouched
@@ -600,14 +586,17 @@ public final class CharnessServer: @unchecked Sendable {
                 let b = try body(req)
                 return try q.sync {
                     var t = thread
-                    if case .string(let title)? = b["title"] {
-                        let clean = JS.prefix(title.trimmingJSSpace(), 120)
-                        if !clean.isEmpty { t.title = clean }
-                    }
+                    // a rename: letters, numbers and single spaces, 100 at most; nothing left keeps the old name
+                    if case .string(let title)? = b["title"], let clean = ClientText.threadTitle(title) { t.title = clean }
                     var failure: Fail?
                     if case .string(let model)? = b["model"] {
                         if models.contains(where: { $0.objectValue?["id"]?.stringValue == model }) { t.model = model }
                         else { failure = Fail(code: 400, message: "unknown model") }
+                    }
+                    if failure == nil, case .string(let effort)? = b["effort"] {
+                        // "" is the model's default
+                        if effort.isEmpty || ClientText.effortLevels.contains(effort) { t.effort = effort }
+                        else { failure = Fail(code: 400, message: "unknown effort") }
                     }
                     if case .bool(let archived)? = b["archived"] { t.archived = archived }
                     if failure == nil, case .string(let mode)? = b["mode"] {
@@ -627,6 +616,7 @@ public final class CharnessServer: @unchecked Sendable {
                     if runs[id] != nil { throw Fail(code: 409, message: "Thread is running — stop it first") }
                     try? store.deleteThreadFiles(id)
                     uploads.removeAll(id)
+                    checkpoints.removeAll(id)
                     try store.updateState { $0.threads = $0.threads.filter { $0.id != id } }
                     broadcast(["type": "state"])
                     return (200, ["ok": true])

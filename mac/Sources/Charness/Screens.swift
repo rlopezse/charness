@@ -165,7 +165,7 @@ struct SearchRow: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if hit.archived {
-                        Text("Archived")
+                        Text("Settled")
                             .font(Theme.font(10.5, weight: .medium))
                             .foregroundStyle(Theme.secondaryText)
                             .padding(.horizontal, 5)
@@ -341,8 +341,8 @@ struct SidebarView: View {
         // a project and its threads are one block; the one holding the open thread is a gray card
         let threads = model.s.threads(of: p.id)
         let open = !model.collapsed.contains(p.id)
-        let archived = model.s.archivedThreads(of: p.id)
-        let current = (threads + archived).contains { $0.id == model.selection }
+        // the gray card: the open thread is in this project's list (a settled one is under "Settled" instead)
+        let current = threads.contains { $0.id == model.selection }
         VStack(alignment: .leading, spacing: 4) {
             ProjectHeader(project: p, open: open, branch: model.branches[p.id], pinned: p.pinnedAt != nil,
                           toggle: {
@@ -378,30 +378,10 @@ struct SidebarView: View {
                         .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
                         .contextMenu {
                             Button("Rename…") { newTitle = t.title; renaming = t }
-                            Button("Archive") { model.setArchived(t.id, true) }
+                            Button("Settle") { model.setArchived(t.id, true) }
                             Divider()
                             Button("Delete Thread…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
                         }
-                }
-                // "Archived (N)": folded by default; opened, the archived threads, each to restore or delete
-                if !archived.isEmpty {
-                    let showArchive = model.archiveOpen.contains(p.id)
-                    ArchivedHeader(count: archived.count, open: showArchive) {
-                        if showArchive { model.archiveOpen.remove(p.id) } else { model.archiveOpen.insert(p.id) }
-                    }
-                    if showArchive {
-                        ForEach(archived, id: \.id) { t in
-                            ThreadRow(model: model, thread: t, active: model.selection == t.id, archived: true,
-                                      onRestore: { model.setArchived(t.id, false) },
-                                      onClose: { confirm = .thread(id: t.id, title: t.title) })
-                                .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
-                                .contextMenu {
-                                    Button("Restore") { model.setArchived(t.id, false) }
-                                    Divider()
-                                    Button("Delete Permanently…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
-                                }
-                        }
-                    }
                 }
             }
         }
@@ -417,8 +397,26 @@ struct SidebarView: View {
 
     private var footer: some View {
         let s = model.s
+        let settled = s.settledThreads
         return VStack(spacing: 0) {
-            Divider()
+            Rectangle().fill(Theme.border).frame(height: 1)   // a line in the theme's border color
+            // "Settled  3" above the user, as in T3 Code: folded by default; opened, every project's settled
+            // threads (newest first), each to open, restore or delete
+            if !settled.isEmpty {
+                SettledHeader(count: settled.count, open: model.settledOpen) {
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { model.settledOpen.toggle() }
+                }
+                if model.settledOpen {
+                    ViewThatFits(in: .vertical) {
+                        settledList(settled)
+                        ScrollView { settledList(settled) }
+                    }
+                    .frame(maxHeight: 240)
+                }
+                Rectangle().fill(Theme.border).frame(height: 1)   // a line in the theme's border color
+            }
             HStack(spacing: 10) {
                 UserBadge()
                 Spacer()
@@ -433,6 +431,25 @@ struct SidebarView: View {
             .padding(.vertical, 9)
         }
         .background(Theme.sidebar)
+    }
+
+    private func settledList(_ settled: [ChatThread]) -> some View {
+        VStack(spacing: 2) {
+            ForEach(settled, id: \.id) { t in
+                ThreadRow(model: model, thread: t, active: model.selection == t.id, archived: true,
+                          badge: model.s.projects.first { $0.id == t.projectId }?.name,
+                          onRestore: { model.setArchived(t.id, false) },
+                          onClose: { confirm = .thread(id: t.id, title: t.title) })
+                    .onTapGesture { if t.id != model.s.current?.thread.id { model.openThread(t.id) } }
+                    .contextMenu {
+                        Button("Restore") { model.setArchived(t.id, false) }
+                        Divider()
+                        Button("Delete Permanently…", role: .destructive) { confirm = .thread(id: t.id, title: t.title) }
+                    }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 6)
     }
 }
 
@@ -580,10 +597,12 @@ struct ThreadRow: View {
     @ObservedObject var model: AppModel
     let thread: ChatThread
     let active: Bool
-    /// In a project's "Archived" list: its buttons are restore and delete (asking first) instead of ×.
+    /// In the "Settled" section: its buttons are restore and delete (asking first) instead of ×.
     var archived = false
+    /// The project's name, shown as its badge before the title (in "Settled", where threads of every project mix).
+    var badge: String? = nil
     var onRestore: (() -> Void)? = nil
-    /// The × on hover: archives the thread; for an archived one, the trash: asks to delete it for good.
+    /// The × on hover: settles the thread; for a settled one, the trash: asks to delete it for good.
     let onClose: () -> Void
     @State private var hovering = false
 
@@ -591,6 +610,7 @@ struct ThreadRow: View {
         let needs = model.s.needsApproval(thread.id)
         let busy = model.s.busy.contains(thread.id)
         HStack(spacing: 6) {
+            if let badge { ProjectBadge(name: badge).help(badge) }
             Text(thread.title)
                 .font(Theme.font(Theme.sidebarSize))
                 .foregroundStyle(active ? Theme.text : Theme.secondaryText)
@@ -604,7 +624,7 @@ struct ThreadRow: View {
             }
             if hovering {
                 if let onRestore { rowButton("arrow.uturn.backward", "Restore thread", onRestore) }
-                rowButton(archived ? "trash" : "xmark", archived ? "Delete permanently…" : "Archive thread", onClose)
+                rowButton(archived ? "trash" : "xmark", archived ? "Delete permanently…" : "Settle thread", onClose)
             }
         }
         .padding(.horizontal, 8)
@@ -614,8 +634,9 @@ struct ThreadRow: View {
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        // the name starts 25 points in, as the project's name (past its 18-point badge and 7 of space): 17 + 8 padding
-        .padding(.leading, 17)
+        // under a project, the name starts 25 points in, as the project's name (past its 18-point badge and 7 of
+        // space): 17 + 8 padding; in "Settled" the row has its own badge
+        .padding(.leading, badge == nil ? 17 : 0)
     }
 
     private func rowButton(_ icon: String, _ help: String, _ action: @escaping () -> Void) -> some View {
@@ -631,28 +652,33 @@ struct ThreadRow: View {
     }
 }
 
-/// "Archived (3)" at the bottom of a project's threads: opens and closes the list of its archived threads.
-struct ArchivedHeader: View {
+/// "Settled  3" above the user at the bottom of the sidebar, as T3 Code's shelf: opens and closes the list of
+/// settled threads.
+struct SettledHeader: View {
     let count: Int
     let open: Bool
     let toggle: () -> Void
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "archivebox")
-                .font(.system(size: 10.5, weight: .medium))
-            Text("Archived (\(count))")
-                .font(Theme.font(Theme.sidebarSize - 1.5))
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .rotationEffect(.degrees(open ? 0 : -90))
-            Spacer(minLength: 0)
+        HStack(spacing: 6) {
+            Text("Settled")
+                .font(Theme.font(12, weight: .semibold))
+                .foregroundStyle(Theme.text)
+            Text("\(count)")
+                .font(Theme.font(12))
+                .monospacedDigit()
+                .foregroundStyle(Theme.secondaryText)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .foregroundStyle(Theme.secondaryText)
         }
-        .foregroundStyle(Theme.secondaryText)
-        .padding(.vertical, 5)
-        .padding(.leading, 25)   // lined up with the threads' names
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .help(open ? "Hide settled threads" : "Show settled threads")
     }
 }
 
@@ -662,6 +688,12 @@ struct DetailView: View {
     @ObservedObject var model: AppModel
     /// Files are being dragged over the conversation.
     @State private var dropping = false
+    /// The thread's name is being edited in the header (after a double-click on it).
+    @State private var editingTitle = false
+    @State private var titleDraft = ""
+    @FocusState private var titleFocused: Bool
+    /// Light or dark, as the window shows it now (for the toolbar's sun / moon).
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let t = model.s.current?.thread
@@ -709,10 +741,33 @@ struct DetailView: View {
                     .allowsHitTesting(false)
             }
         }
-        .navigationTitle(t?.title ?? "Charness")
-        .navigationSubtitle(subtitle)
+        // no title text: the header draws "project / thread" itself (headerCrumb). The title stays "visible" (not
+        // window.titleVisibility = .hidden), as hiding it moves the Changes / Network buttons to the left edge.
+        .navigationTitle("")
+        .onChange(of: t?.id) { _, _ in editingTitle = false }
         .toolbar {
+            // "project / thread" at the leading edge. In the toolbar, not drawn under it, so a double-click on the
+            // name reaches it (under the title bar, a double-click zooms the window).
+            ToolbarItem(placement: .navigation) {
+                headerCrumb
+                    .padding(.leading, 6)
+            }
             // the thread's model and mode are next to the message box (ComposerView)
+            // light / dark: the icon is the mode a click switches to; right-click to follow macOS again
+            ToolbarItem(placement: .primaryAction) {
+                Button { model.toggleAppearance() } label: {
+                    Label(colorScheme == .dark ? "Light Mode" : "Dark Mode",
+                          systemImage: colorScheme == .dark ? "sun.max" : "moon")
+                }
+                .help(colorScheme == .dark ? "Switch to light mode" : "Switch to dark mode")
+                .contextMenu {
+                    Button("Light") { model.setAppearance(false) }
+                    Button("Dark") { model.setAppearance(true) }
+                    Divider()
+                    Button("Match System Appearance") { model.setAppearance(nil) }
+                        .disabled(model.darkMode == nil)
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.toggleDrawer(.changes) } label: { Label("Changes", systemImage: "plusminus") }
                     .help("Changes in the project (git)")
@@ -737,11 +792,69 @@ struct DetailView: View {
         }
     }
 
-    private var subtitle: String {
-        var bits: [String] = []
-        if let t = model.s.current?.thread, let p = model.s.projects.first(where: { $0.id == t.projectId }) { bits.append(p.name) }
-        if model.s.mock { bits.append("MOCK") }
-        return bits.joined(separator: " · ")
+    private var headerCrumb: some View {
+        let t = model.s.current?.thread
+        let project = t.flatMap { th in model.s.projects.first(where: { $0.id == th.projectId }) }
+        return HStack(spacing: 10) {
+            if let project {
+                ProjectBadge(name: project.name)
+                Text(project.name)
+                    .foregroundStyle(Theme.secondaryText)
+                Text("/")
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            if editingTitle, t != nil {
+                TextField("Thread name", text: $titleDraft)
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 360)
+                    .focused($titleFocused)
+                    .onSubmit { commitTitle() }
+                    .onKeyPress(.escape) { cancelTitle(); return .handled }
+                    .onExitCommand { cancelTitle() }
+                    .onChange(of: titleDraft) { _, typed in
+                        let kept = ClientText.typedTitle(typed)
+                        if kept != typed { titleDraft = kept }
+                    }
+                    .onChange(of: titleFocused) { _, focused in if !focused { commitTitle() } }
+            } else {
+                Text(ClientText.clipped(t?.title ?? "Charness", limit: ClientText.titleLimit))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: 520, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { startEditingTitle() }
+                    .help(t == nil ? "" : "Double-click to rename")
+            }
+            if model.s.mock {
+                Text("MOCK").font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .font(Theme.font(13.5))
+    }
+
+    /// Double-click on the name: an edit box with the name in it, selected, ready to type over.
+    private func startEditingTitle() {
+        guard let t = model.s.current?.thread else { return }
+        titleDraft = ClientText.typedTitle(t.title)
+        editingTitle = true
+        DispatchQueue.main.async { titleFocused = true }
+    }
+
+    /// ↩ or clicking away saves the name, tidied (ClientText.threadTitle); with nothing left, or nothing changed,
+    /// the old name stays.
+    private func commitTitle() {
+        guard editingTitle else { return }
+        editingTitle = false
+        guard let t = model.s.current?.thread, let title = ClientText.threadTitle(titleDraft),
+              title != ClientText.threadTitle(t.title) else { return }
+        model.renameThread(t.id, title)
+    }
+
+    /// esc leaves the name as it was.
+    private func cancelTitle() {
+        editingTitle = false
+        titleFocused = false
     }
 }
 
@@ -835,7 +948,9 @@ struct ComposerView: View {
 
     /// Under the box: "+" on the left, what's going on in the middle, model and mode on the right.
     private func bar(_ t: ChatThread, busy: Bool) -> some View {
-        let modelLabel = model.s.models.first(where: { $0.id == t.model })?.label ?? (t.model.isEmpty ? "Default" : t.model)
+        let modelName = model.s.models.first(where: { $0.id == t.model })?.label ?? (t.model.isEmpty ? "Default" : t.model)
+        // "Sonnet 5.5 · High" once an effort is picked; just the model with its default effort
+        let modelLabel = t.effort.isEmpty ? modelName : modelName + " · " + ClientText.effortLabel(t.effort)
         let modeTint: Color = t.mode == "full" ? .red : t.mode == "commands" ? .orange : Theme.text
         return HStack(spacing: 4) {
             BarButton(help: "Attach files", menu: {
@@ -862,11 +977,25 @@ struct ComposerView: View {
             }
             Spacer(minLength: 8)
 
-            BarButton(help: "Model for this thread", menu: {
-                model.s.models.map { o -> NativeMenu.Entry in
+            BarButton(help: "Model and effort for this thread", menu: {
+                var items = model.s.models.map { o -> NativeMenu.Entry in
                     .item(title: o.label, subtitle: ClientText.wrap(ClientText.modelBlurb(o.id), width: 44), checked: o.id == t.model,
                           action: { model.patchThread(["model": .string(o.id)]) })
                 }
+                // how hard it thinks (Claude Code's --effort), as a row like the Claude app's: only the levels this
+                // model takes, the picked one (or the model's default) in a pill. Picking the default saves nothing.
+                let levels = ClientText.effortLevels(for: t.model)
+                if !levels.isEmpty {
+                    let fallback = ClientText.defaultEffort(for: t.model)
+                    items.append(.separator)
+                    items.append(.header("Effort"))
+                    items.append(.segments(options: levels.map { (id: $0, label: ClientText.effortLabel($0)) },
+                                           selected: t.effort.isEmpty ? fallback : t.effort,
+                                           action: { level in
+                                               model.patchThread(["effort": .string(level == fallback ? "" : level)])
+                                           }))
+                }
+                return items
             }) {
                 Text(modelLabel)
             }
@@ -945,6 +1074,8 @@ enum NativeMenu {
         case separator
         case item(title: String, subtitle: String = "", icon: String? = nil, checked: Bool = false, key: String = "",
                   enabled: Bool = true, warn: Bool = false, action: () -> Void)
+        /// A row of choices side by side, the picked one in a pill (the model menu's efforts).
+        case segments(options: [(id: String, label: String)], selected: String, action: (String) -> Void)
     }
 
     private final class Target: NSObject {
@@ -961,6 +1092,9 @@ enum NativeMenu {
         guard let view else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
+        // the picked item's ✓ goes at the right edge, as in the Claude app (macOS's own check is always on the left)
+        menu.showsStateColumn = false
+        let checkAt = checkColumn(entries)
         var actions: [() -> Void] = []
         for e in entries {
             switch e {
@@ -973,10 +1107,14 @@ enum NativeMenu {
                 if !key.isEmpty { item.keyEquivalentModifierMask = .command }
                 item.tag = actions.count
                 actions.append(action)
-                item.state = checked ? .on : .off
                 item.isEnabled = enabled
                 if let icon { item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil) }
-                style(item, title: title, subtitle: subtitle, warn: warn)
+                style(item, title: title, subtitle: subtitle, warn: warn, checkAt: checked ? checkAt : nil)
+                if checked { item.setAccessibilityValue("selected") }
+                menu.addItem(item)
+            case .segments(let options, let selected, let action):
+                let item = NSMenuItem()
+                item.view = MenuSegmentsView(options: options, selected: selected, action: action)
                 menu.addItem(item)
             }
         }
@@ -994,24 +1132,135 @@ enum NativeMenu {
         menu.popUp(positioning: nil, at: NSPoint(x: screenTop.x - 4, y: screenTop.y + menu.size.height + gap), in: nil)
     }
 
+    private static let titleFont = NSFont.menuFont(ofSize: 0)
+    private static let subtitleFont = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
+
+    /// Where the ✓ ends: past the widest title or description line in the menu (and as far right as the effort
+    /// row reaches), so it lines up at the menu's right edge.
+    private static func checkColumn(_ entries: [Entry]) -> CGFloat {
+        var widest: CGFloat = 0
+        var rowWidth: CGFloat = 0
+        for e in entries {
+            switch e {
+            case .item(let title, let subtitle, let icon, _, _, _, _, _):
+                let iconRoom: CGFloat = icon == nil ? 0 : 22
+                widest = max(widest, iconRoom + (title as NSString).size(withAttributes: [.font: titleFont]).width)
+                for line in subtitle.split(separator: "\n") {
+                    widest = max(widest, iconRoom + (String(line) as NSString).size(withAttributes: [.font: subtitleFont]).width)
+                }
+            case .segments(let options, let selected, let action):
+                rowWidth = MenuSegmentsView(options: options, selected: selected, action: action).frame.width - 28
+            default:
+                break
+            }
+        }
+        return ceil(max(widest + 28, rowWidth))
+    }
+
     /// A description under the title (macOS 14.4 has a place for it; before that it's a second, smaller line),
-    /// and red for a risky choice.
-    private static func style(_ item: NSMenuItem, title: String, subtitle: String, warn: Bool) {
-        let font = NSFont.menuFont(ofSize: 0)
+    /// red for a risky choice, and a ✓ at `checkAt` (a right-aligned tab stop) for the picked one. The text color is
+    /// only set for red, so a highlighted item still turns white.
+    private static func style(_ item: NSMenuItem, title: String, subtitle: String, warn: Bool, checkAt: CGFloat?) {
+        var attrs: [NSAttributedString.Key: Any] = [.font: titleFont]
+        if warn { attrs[.foregroundColor] = NSColor.systemRed }
+        let s = NSMutableAttributedString(string: title, attributes: attrs)
+        if let checkAt {
+            s.append(NSAttributedString(string: "\t✓", attributes: attrs))
+            let para = NSMutableParagraphStyle()
+            para.tabStops = [NSTextTab(textAlignment: .right, location: checkAt)]
+            s.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: s.length))
+        }
         if #available(macOS 14.4, *) {
             if !subtitle.isEmpty { item.subtitle = subtitle }
-            if warn { item.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.systemRed]) }
+            if warn || checkAt != nil { item.attributedTitle = s }
             return
         }
-        guard !subtitle.isEmpty || warn else { return }
-        let s = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: warn ? NSColor.systemRed : NSColor.labelColor])
+        guard !subtitle.isEmpty || warn || checkAt != nil else { return }
         if !subtitle.isEmpty {
             s.append(NSAttributedString(string: "\n" + subtitle, attributes: [
-                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                .font: subtitleFont,
                 .foregroundColor: NSColor.secondaryLabelColor,
             ]))
         }
         item.attributedTitle = s
+    }
+}
+
+/// A menu row of choices side by side, as the effort row in the Claude app's model picker: each choice's name, the
+/// picked one in a gray pill, a lighter one under the mouse; a click picks one and closes the menu. Drawn in
+/// AppKit (a SwiftUI view inside a menu item doesn't take clicks reliably), with system colors, so it follows
+/// light and dark.
+final class MenuSegmentsView: NSView {
+    private let options: [(id: String, label: String)]
+    private let selected: String
+    private let action: (String) -> Void
+    private var hovered: Int?
+    private var rects: [NSRect] = []
+
+    private static let font = NSFont.menuFont(ofSize: 0)
+    private static let inset: CGFloat = 14, padX: CGFloat = 8, gap: CGFloat = 2, height: CGFloat = 30, pill: CGFloat = 24
+
+    init(options: [(id: String, label: String)], selected: String, action: @escaping (String) -> Void) {
+        self.options = options
+        self.selected = selected
+        self.action = action
+        var x = Self.inset - Self.padX
+        for o in options {
+            let w = ceil((o.label as NSString).size(withAttributes: [.font: Self.font]).width) + Self.padX * 2
+            rects.append(NSRect(x: x, y: (Self.height - Self.pill) / 2, width: w, height: Self.pill))
+            x += w + Self.gap
+        }
+        super.init(frame: NSRect(x: 0, y: 0, width: x + Self.inset, height: Self.height))
+        autoresizingMask = [.width]
+        setAccessibilityRole(.radioGroup)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways],
+                                       owner: self, userInfo: nil))
+    }
+
+    private func index(at event: NSEvent) -> Int? {
+        let p = convert(event.locationInWindow, from: nil)
+        return rects.firstIndex { $0.insetBy(dx: -Self.gap / 2, dy: -3).contains(p) }
+    }
+
+    override func mouseMoved(with event: NSEvent) { setHovered(index(at: event)) }
+    override func mouseExited(with event: NSEvent) { setHovered(nil) }
+
+    private func setHovered(_ i: Int?) {
+        guard i != hovered else { return }
+        hovered = i
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let i = index(at: event) else { return }
+        let id = options[i].id
+        enclosingMenuItem?.menu?.cancelTracking()
+        // after the menu closes, as a menu item's action runs
+        DispatchQueue.main.async { [action] in action(id) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        for (i, o) in options.enumerated() {
+            let r = rects[i]
+            let picked = o.id == selected
+            if picked || i == hovered {
+                (picked ? NSColor.quaternaryLabelColor : NSColor.quaternaryLabelColor.withAlphaComponent(0.5)).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7).fill()
+            }
+            let attrs: [NSAttributedString.Key: Any] = [.font: Self.font,
+                                                        .foregroundColor: picked ? NSColor.labelColor : NSColor.secondaryLabelColor]
+            let size = (o.label as NSString).size(withAttributes: attrs)
+            (o.label as NSString).draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2), withAttributes: attrs)
+        }
     }
 }
 
@@ -1176,7 +1425,7 @@ struct DrawerView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(10)
-            Divider()
+            Rectangle().fill(Theme.border).frame(height: 1)   // a line in the theme's border color
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if model.drawer == .network { NetworkPanel(model: model) } else { ChangesPanel(model: model) }
@@ -1275,7 +1524,7 @@ struct NetworkPanel: View {
                 }
             }
             .padding(.vertical, 3)
-            Divider()
+            Rectangle().fill(Theme.border).frame(height: 1)   // a line in the theme's border color
         }
     }
 }

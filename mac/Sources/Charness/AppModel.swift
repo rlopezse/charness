@@ -68,8 +68,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var launched = false
     @Published var drawer: DrawerTab?
     @Published var collapsed = Set<String>()
-    /// Projects whose "Archived" list is open in the sidebar (closed by default).
-    @Published var archiveOpen = Set<String>()
+    /// The sidebar's "Settled" section is open (closed by default).
+    @Published var settledOpen = false
+    /// Light or dark, as picked with the toolbar's sun / moon button: true dark, false light, nil as macOS is set.
+    /// Kept in UserDefaults ("CharnessAppearance": "dark" or "light").
+    @Published private(set) var darkMode: Bool? = AppModel.savedDarkMode
     /// ⌘K: the search panel is open, and what it found for what's typed (recent threads when nothing is).
     @Published var searchOpen = false
     @Published private(set) var searchResults: [ThreadSearch.Hit] = []
@@ -336,6 +339,36 @@ final class AppModel: ObservableObject {
         openThread(id)
     }
 
+    // MARK: light / dark
+
+    static var savedDarkMode: Bool? {
+        switch UserDefaults.standard.string(forKey: "CharnessAppearance") {
+        case "dark": return true
+        case "light": return false
+        default: return nil
+        }
+    }
+
+    /// The saved choice applied to the whole app (at launch, before the window shows, and after each change).
+    /// Every Theme color has a light and a dark value, so everything follows.
+    static func applyAppearance(_ dark: Bool?) {
+        NSApp.appearance = dark.map { NSAppearance(named: $0 ? .darkAqua : .aqua) } ?? nil
+    }
+
+    /// The sun / moon button: from what the app shows now (macOS's choice, if none was picked) to the other one.
+    func toggleAppearance() {
+        let nowDark = darkMode ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        setAppearance(!nowDark)
+    }
+
+    /// nil: follow macOS again.
+    func setAppearance(_ dark: Bool?) {
+        darkMode = dark
+        if let dark { UserDefaults.standard.set(dark ? "dark" : "light", forKey: "CharnessAppearance") }
+        else { UserDefaults.standard.removeObject(forKey: "CharnessAppearance") }
+        AppModel.applyAppearance(dark)
+    }
+
     // MARK: ⌘K search
 
     func openSearch() {
@@ -367,14 +400,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Opens a thread picked in the search: its project unfolded (and its Archived list, if it's archived there).
+    /// Opens a thread picked in the search: its project unfolded, or the Settled section open if it's settled.
     func openSearchHit(_ hit: ThreadSearch.Hit) {
         closeSearch()
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) {
-            collapsed.remove(hit.projectId)
-            if hit.archived { archiveOpen.insert(hit.projectId) }
+            if hit.archived { settledOpen = true } else { collapsed.remove(hit.projectId) }
         }
         openThread(hit.threadId)
     }
@@ -385,7 +417,8 @@ final class AppModel: ObservableObject {
         background({ try api.request("PATCH", "/api/projects/\(projectId)", ["pinned": .bool(pinned)]) }) { _ in }
     }
 
-    /// Archives a thread (out of its project's list, kept under "Archived") or brings it back.
+    /// Settles a thread (out of its project's list, kept under "Settled" at the bottom of the sidebar) or brings
+    /// it back. Stored as `archived`.
     func setArchived(_ id: String, _ archived: Bool) {
         let api = self.api
         background({ try api.request("PATCH", "/api/threads/\(id)", ["archived": .bool(archived)]) }) { _ in }
@@ -430,9 +463,10 @@ final class AppModel: ObservableObject {
         background({ try api.request("DELETE", "/api/threads/\(id)") }) { [weak self] _ in self?.refreshState() }
     }
 
+    /// Renames a thread, with the name tidied as the server does (ClientText.threadTitle); nothing left keeps it.
     func renameThread(_ id: String, _ title: String) {
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard let title = ClientText.threadTitle(title),
+              title != s.threads.first(where: { $0.id == id })?.title else { return }
         let api = self.api
         background({ try api.request("PATCH", "/api/threads/\(id)", ["title": .string(title)]) }) { [weak self] _ in self?.refreshState() }
     }
