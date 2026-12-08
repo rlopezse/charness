@@ -57,6 +57,12 @@ public struct ChatThread: Equatable {
     public var projectId: String { get { raw["projectId"]?.stringValue ?? "" } set { raw["projectId"] = .string(newValue) } }
     public var title: String { get { raw["title"]?.stringValue ?? "" } set { raw["title"] = .string(newValue) } }
     public var model: String { get { raw["model"]?.stringValue ?? "" } set { raw["model"] = .string(newValue) } }
+    /// How hard Claude thinks (Claude Code's --effort: low, medium, high, xhigh, max); "" leaves it to the model's
+    /// default. Stored only when set, so threads without one are saved as before.
+    public var effort: String {
+        get { raw["effort"]?.stringValue ?? "" }
+        set { raw["effort"] = newValue.isEmpty ? nil : .string(newValue) }
+    }
     public var mode: String { get { raw["mode"]?.stringValue ?? "" } set { raw["mode"] = .string(newValue) } }
     public var sessionId: String? {
         get { raw["sessionId"]?.stringValue }

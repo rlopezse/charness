@@ -457,6 +457,13 @@ public struct ClientState {
         threads.filter { $0.projectId == projectId && $0.archived }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    /// Settled threads (`archived`) of every project still there, most recently used first: the "Settled" section
+    /// at the bottom of the sidebar, as in T3 Code.
+    public var settledThreads: [ChatThread] {
+        let ids = Set(projects.map(\.id))
+        return threads.filter { $0.archived && ids.contains($0.projectId) }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
     /// Pinned projects, in the order they were pinned (oldest first): the top of the sidebar.
     public var pinnedProjects: [Project] {
         projects.filter { $0.pinnedAt != nil }.sorted { ($0.pinnedAt ?? 0) < ($1.pinnedAt ?? 0) }
@@ -528,6 +535,38 @@ public enum ClientText {
         if letters.count >= 2 { return (String(letters[0].prefix(1)) + String(letters[1].prefix(1))).uppercased() }
         let only = letters.first ?? name
         return String(only.prefix(2)).uppercased()
+    }
+
+    /// The longest a thread's name can be.
+    public static let titleLimit = 100
+
+    /// A thread's name as the user may set it: only letters (any language, accents included), numbers and spaces;
+    /// spaces trimmed at both ends and runs of them made one; at most `titleLimit` characters. Nil when nothing
+    /// is left, so the old name is kept.
+    public static func threadTitle(_ typed: String) -> String? {
+        let one = typedTitleChars(typed).split(separator: " ").map { String($0) }.joined(separator: " ")
+        let cut = String(one.prefix(titleLimit)).trimmingCharacters(in: .whitespaces)
+        return cut.isEmpty ? nil : cut
+    }
+
+    /// What the rename box keeps as the user types: other characters dropped as they're typed (line breaks and
+    /// tabs become spaces), at most `titleLimit` characters. Spaces are tidied when the name is saved.
+    public static func typedTitle(_ typed: String) -> String {
+        String(typedTitleChars(typed).prefix(titleLimit))
+    }
+
+    /// Letters, numbers and spaces only; any other space (a tab, a line break) becomes a plain one.
+    static func typedTitleChars(_ typed: String) -> String {
+        var out = ""
+        for c in typed {
+            if c.isWhitespace { out.append(" ") } else if c.isLetter || c.isNumber { out.append(c) }
+        }
+        return out
+    }
+
+    public static func clipped(_ text: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "…"
     }
 
     /// Which of the badge colors a project gets: the same one every time for the same name.
@@ -643,6 +682,39 @@ public enum ClientText {
         }
         if !line.isEmpty { lines.append(line) }
         return lines.joined(separator: "\n")
+    }
+
+    /// Claude Code's effort levels (--effort), least to most thinking.
+    public static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+
+    /// The levels a model takes, from Claude Code's table: all five on the 5.x models, Fable and Opus 4.7 / 4.8,
+    /// no xhigh on the 4.6 models, none on older ones. "" (Claude Code's default model) is a 5.5 model.
+    public static func effortLevels(for model: String) -> [String] {
+        let m = model.lowercased()
+        if m.isEmpty || m.contains("fable") || m.contains("-5") || m.contains("4-7") || m.contains("4-8") { return effortLevels }
+        if m.contains("4-6") { return ["low", "medium", "high", "max"] }
+        return []
+    }
+
+    /// The effort's name in menus and next to the model ("" is the model's default).
+    public static func effortLabel(_ level: String) -> String {
+        switch level {
+        case "low": return "Low"
+        case "medium": return "Medium"
+        case "high": return "High"
+        case "xhigh": return "Extra high"
+        case "max": return "Max"
+        default: return "Default"
+        }
+    }
+
+    /// The effort a model uses when none is picked, from Claude Code's docs: medium on Fable 5.2 and the 5.5
+    /// models (and "", Claude Code's default model), xhigh on Opus 4.7, high on the others that take one.
+    public static func defaultEffort(for model: String) -> String {
+        let m = model.lowercased()
+        if m.isEmpty || m.contains("5-5") || m.contains("fable-5-2") { return "medium" }
+        if m.contains("4-7") { return "xhigh" }
+        return effortLevels(for: m).isEmpty ? "" : "high"
     }
 
     /// One line under each model in the model menu.

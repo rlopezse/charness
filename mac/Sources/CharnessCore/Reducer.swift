@@ -99,6 +99,13 @@ public enum Reducer {
             msgs[msgs.count - 1].modifyObject { m in m["done"] = .object(done) }
             return msgs.count - 1
 
+        case .string("changes"):
+            // what the turn changed in the project (Checkpoints), shown under the reply
+            guard let changes = e["changes"] else { return -1 }
+            let i = assistantIndex(&msgs)
+            msgs[i].modifyObject { m in m["changes"] = changes }
+            return i
+
         case .string("compacted"):
             msgs.append(["role": "system", "kind": "compact", "text": .string(compactNote(e))])
             return msgs.count - 1

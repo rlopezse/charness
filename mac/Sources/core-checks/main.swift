@@ -430,6 +430,21 @@ do {
     check("extra readable folders passed like the Agent SDK (--add-dir)", l.arguments == ["--output-format", "stream-json", "--verbose",
         "--input-format", "stream-json", "--model=claude-sonnet-5-5", "--permission-prompt-tool=stdio", "--disallowedTools=AskUserQuestion",
         "--setting-sources=project", "--permission-mode=default", "--include-partial-messages", "--add-dir=/home/me/.charness/uploads/abc123"])
+    l.effort = "high"
+    check("a thread's effort goes to Claude Code as --effort, right after the model",
+          l.arguments.firstIndex(of: "--effort=high") == (l.arguments.firstIndex(of: "--model=claude-sonnet-5-5") ?? -9) + 1)
+    l.effort = ""
+    check("no effort chosen: no --effort (the model's default)", !l.arguments.contains { $0.hasPrefix("--effort") })
+    check("effort levels per model, as Claude Code's table",
+          ClientText.effortLevels(for: "claude-sonnet-5-5") == ["low", "medium", "high", "xhigh", "max"]
+          && ClientText.effortLevels(for: "claude-fable-5-2").count == 5 && ClientText.effortLevels(for: "").count == 5
+          && ClientText.effortLevels(for: "claude-opus-4-6") == ["low", "medium", "high", "max"]
+          && ClientText.effortLevels(for: "claude-3-haiku").isEmpty
+          && ClientText.effortLabel("xhigh") == "Extra high" && ClientText.effortLabel("") == "Default")
+    check("each model's default effort (what the menu shows as picked when none is)",
+          ClientText.defaultEffort(for: "claude-sonnet-5-5") == "medium" && ClientText.defaultEffort(for: "") == "medium"
+          && ClientText.defaultEffort(for: "claude-fable-5-2") == "medium" && ClientText.defaultEffort(for: "claude-opus-4-7") == "xhigh"
+          && ClientText.defaultEffort(for: "claude-opus-4-6") == "high" && ClientText.defaultEffort(for: "claude-3-haiku") == "")
     l.environment = ["PATH": "/usr/bin", "NODE_OPTIONS": "--require evil.js", "DEBUG": "*"]
     let env = l.childEnvironment
     check("entry point, session-state and crash-report variables set; NODE_OPTIONS and DEBUG dropped",
@@ -717,6 +732,11 @@ do {
 
     try api.request("PATCH", "/api/threads/\(tid)", ["title": "Renamed"])
     check("a rename reaches the open thread through the feed", waitFor(5) { $0.current?.thread.title == "Renamed" })
+    try api.request("PATCH", "/api/threads/\(tid)", ["title": "  Nuevo:   nombre!! 2  "])
+    check("the server tidies a rename (letters, numbers, single spaces)", waitFor(5) { $0.current?.thread.title == "Nuevo nombre 2" })
+    try api.request("PATCH", "/api/threads/\(tid)", ["title": " ?!  "])
+    usleep(300_000)
+    check("a rename with nothing left keeps the old name", waitFor(5) { $0.current?.thread.title == "Nuevo nombre 2" })
     try api.request("DELETE", "/api/threads/\(tid)")
     check("deleting the open thread closes it", waitFor(5) { $0.current == nil && $0.threads.isEmpty })
 
@@ -868,6 +888,92 @@ do {
     let bigNew = (0..<600).map { "line \(($0 * 7 + 1) % 600)" }.joined(separator: "\n")
     check("a huge edit doesn't stall: shown as removed then added", EditDiff.lines(old: bigOld, new: bigNew).count == 1200)
 
+    // what a turn changed: snapshots in Charness's own store, never in the repo
+    do {
+        let runner = GitRunner(executable: "/usr/bin/git", environment: ["PATH": "/usr/bin:/bin", "HOME": tempDir().path,
+                                                                        "GIT_CONFIG_NOSYSTEM": "1"])
+        let repo = tempDir().appendingPathComponent("repo")
+        try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+        let r = repo.path
+        func g(_ args: [String]) -> String { runner.run(r, ["-c", "user.name=t", "-c", "user.email=t@t"] + args).out }
+        _ = runner.run(r, ["init", "-q"])
+        try "one\ntwo\nthree\n".write(toFile: r + "/a.txt", atomically: true, encoding: .utf8)
+        try "gone\n".write(toFile: r + "/old.txt", atomically: true, encoding: .utf8)
+        try "keep me\n".write(toFile: r + "/notes.txt", atomically: true, encoding: .utf8)
+        _ = g(["add", "a.txt", "old.txt"])
+        _ = g(["commit", "-q", "-m", "first"])
+        // notes.txt: untracked and already there before the turn; dirty.txt: staged by the user
+        try "staged\n".write(toFile: r + "/dirty.txt", atomically: true, encoding: .utf8)
+        _ = g(["add", "dirty.txt"])
+        func repoState() -> String {
+            g(["status", "--porcelain=v1", "-uall"]) + g(["rev-parse", "HEAD"]) + g(["count-objects", "-v"])
+                + ((try? Data(contentsOf: repo.appendingPathComponent(".git/index")).base64EncodedString()) ?? "")
+        }
+        let home = tempDir()
+        let cps = Checkpoints(home: home, git: runner)
+        let stateBefore = repoState()
+        let before = cps.snapshot(thread: "t1", folder: r)
+        let afterFirst = repoState()
+        // the turn: an edit, a new file in a folder, a deletion
+        try "one\nTWO\nthree\n".write(toFile: r + "/a.txt", atomically: true, encoding: .utf8)
+        try fm.createDirectory(atPath: r + "/src", withIntermediateDirectories: true)
+        try "let x = 1\n".write(toFile: r + "/src/new.ts", atomically: true, encoding: .utf8)
+        try fm.removeItem(atPath: r + "/old.txt")
+        let midState = repoState()
+        let after = cps.snapshot(thread: "t1", folder: r)
+        let ch = (before != nil && after != nil) ? cps.changes(thread: "t1", folder: r, from: before!, to: after!) : nil
+        check("a turn's changes: the files it edited, added and deleted, with their counts and diffs",
+              ch?.files.map { "\($0.status) \($0.path) +\($0.additions) -\($0.deletions)" }
+                == ["modified a.txt +1 -1", "deleted old.txt +0 -1", "added src/new.ts +1 -0"]
+              && ch?.files[0].patch.hasPrefix("diff --git a/a.txt b/a.txt") == true
+              && PatchLine.parse(ch?.files[0].patch ?? "").filter { if case .hunk = $0 { return false } else { return true } }
+                == [.same("one"), .del("two"), .add("TWO"), .same("three")])
+        check("a turn's changes: what was already changed or untracked before it isn't counted",
+              ch?.files.contains { $0.path == "notes.txt" || $0.path == "dirty.txt" } == false)
+        check("snapshots never write to the repo (index, objects, HEAD, status unchanged) and live in Charness's folder",
+              stateBefore == afterFirst && repoState() == midState
+              && fm.fileExists(atPath: home.path + "/checkpoints/t1/objects")
+              && ((try? fm.contentsOfDirectory(atPath: home.path + "/checkpoints/t1/objects")) ?? []).count > 0)
+        let again = cps.snapshot(thread: "t1", folder: r)
+        check("a turn that changed nothing shows nothing", again == after
+              && cps.changes(thread: "t1", folder: r, from: after ?? "", to: again ?? "") == nil)
+        let plain = tempDir()
+        try fm.createDirectory(at: plain, withIntermediateDirectories: true)
+        check("a folder that isn't a git repo has no snapshots", cps.snapshot(thread: "t2", folder: plain.path) == nil)
+        // a repo with no commit yet
+        let fresh = tempDir().appendingPathComponent("fresh")
+        try fm.createDirectory(at: fresh, withIntermediateDirectories: true)
+        _ = runner.run(fresh.path, ["init", "-q"])
+        let f0 = cps.snapshot(thread: "t3", folder: fresh.path)
+        try "hi\n".write(toFile: fresh.path + "/hi.md", atomically: true, encoding: .utf8)
+        let f1 = cps.snapshot(thread: "t3", folder: fresh.path)
+        check("a repo with no commit yet: snapshots still work",
+              f0 != nil && f1 != nil && cps.changes(thread: "t3", folder: fresh.path, from: f0!, to: f1!)?.files.map(\.path) == ["hi.md"])
+        // too much untracked: no snapshot (and nothing shown)
+        let big = tempDir().appendingPathComponent("big")
+        try fm.createDirectory(at: big, withIntermediateDirectories: true)
+        _ = runner.run(big.path, ["init", "-q"])
+        _ = fm.createFile(atPath: big.path + "/huge.bin", contents: Data(count: Int(Checkpoints.maxUntrackedFileBytes) + 1))
+        check("a project with a huge untracked file makes no snapshot", cps.snapshot(thread: "t4", folder: big.path) == nil)
+        cps.removeAll("t1")
+        check("deleting a thread deletes its snapshots", !fm.fileExists(atPath: home.path + "/checkpoints/t1"))
+    }
+    let built = TurnChanges.build(numstat: "3\t1\tx.swift\0-\t-\timg.png\0", nameStatus: "M\0x.swift\0A\0img.png\0",
+                                  patch: "diff --git a/x.swift b/x.swift\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/img.png b/img.png\nnew file mode 100644\nBinary files /dev/null and b/img.png differ\n")
+    check("turn changes: counts, binary files, each file's diff section; kept on the message and read back",
+          built.files.map(\.path) == ["x.swift", "img.png"] && built.files[1].binary && built.files[1].status == "added"
+          && built.additions == 3 && built.deletions == 1
+          && PatchLine.parse(built.files[1].patch) == [.note("Binary files /dev/null and b/img.png differ")]
+          && TurnChanges(message: ["role": "assistant", "changes": built.json]) == built
+          && TurnChanges(message: ["role": "assistant"]) == nil)
+    let longPatch = "diff --git a/l b/l\n@@ -1,2000 +1,2000 @@\n" + (0..<2000).map { "+\($0)" }.joined(separator: "\n")
+    let longOne = TurnChanges.build(numstat: "2000\t0\tl\0", nameStatus: "A\0l\0", patch: longPatch)
+    check("turn changes: a very long diff is cut and says so",
+          longOne.files[0].cut && longOne.files[0].patch.split(separator: "\n").count == TurnChanges.maxPatchLines)
+    var turnMsgs: [JSONValue] = [["role": "user", "text": "go"], ["role": "assistant", "blocks": [], "done": ["ms": 5]]]
+    _ = Reducer.apply(&turnMsgs, ["t": "changes", "changes": built.json])
+    check("the turn's changes go on its reply", TurnChanges(message: turnMsgs[1]) == built && turnMsgs.count == 2)
+
     // Read rows: the line numbers taken apart from the code
     let readOut = "     1→const a = 1\n     2→\n     3→\tlet b = `x`\n\n<system-reminder>\nnote\n</system-reminder>\n"
     check("Read output: numbers and code apart, tabs in the code kept, the note after it kept",
@@ -945,6 +1051,21 @@ do {
           && ClientText.projectInitials("") == ""
           && ClientText.projectColorIndex("charness", count: 6) == ClientText.projectColorIndex("charness", count: 6)
           && (0..<6).contains(ClientText.projectColorIndex("webview-app", count: 6)))
+    check("renaming a thread: only letters, numbers and single spaces, trimmed",
+          ClientText.threadTitle("  Fix:  the   login!!  page \t2 ") == "Fix the login page 2"
+          && ClientText.threadTitle("Canción de año ñandú 3") == "Canción de año ñandú 3"
+          && ClientText.threadTitle("a\nb") == "a b" && ClientText.threadTitle("emoji 🎉 ok") == "emoji ok")
+    check("renaming a thread: nothing left keeps the old name; at most 100 characters, no space at the end",
+          ClientText.threadTitle("") == nil && ClientText.threadTitle("   ") == nil && ClientText.threadTitle("!!! ???") == nil
+          && ClientText.threadTitle(String(repeating: "a", count: 150))?.count == 100
+          && ClientText.threadTitle(String(repeating: "a", count: 99) + " bcd") == String(repeating: "a", count: 99))
+    check("the rename box as you type: other characters dropped, 100 at most, spaces left for later",
+          ClientText.typedTitle("Hola,  mundo!") == "Hola  mundo" && ClientText.typedTitle("a\tb") == "a b"
+          && ClientText.typedTitle(String(repeating: "x", count: 120)).count == 100)
+    check("header title: clipped at the limit with an ellipsis",
+          ClientText.clipped("abc", limit: 100) == "abc"
+          && ClientText.clipped(String(repeating: "a", count: 100), limit: 100).count == 100
+          && ClientText.clipped(String(repeating: "a", count: 101), limit: 100) == String(repeating: "a", count: 100) + "…")
     do {
         let root = tempDir()
         let repo = root.appendingPathComponent("repo"), sub = repo.appendingPathComponent("apps/web")
@@ -1200,9 +1321,19 @@ do {
     check("archiving a thread: kept, but out of its project's list and in its Archived",
           threadInfo(t)["archived"] == true && !archivedState.threads(of: p).contains { $0.id == t }
           && archivedState.archivedThreads(of: p).map(\.id) == [t])
+    check("settled threads: every project's, in one list (the sidebar's \"Settled\")",
+          archivedState.settledThreads.map(\.id) == [t])
     _ = call("PATCH", "/api/threads/\(t)", ["archived": false])
     check("restoring it", threadInfo(t)["archived"] == nil)
     _ = call("PATCH", "/api/threads/\(t)", ["archived": true])
+
+    _ = call("PATCH", "/api/threads/\(t)", ["effort": "xhigh"])
+    let withEffort = threadInfo(t)["effort"]
+    check("a thread's effort: refused when unknown",
+          call("PATCH", "/api/threads/\(t)", ["effort": "turbo"]).status == 400 && threadInfo(t)["effort"] == "xhigh")
+    _ = call("PATCH", "/api/threads/\(t)", ["effort": ""])
+    check("a thread's effort: saved, and back to the model's default (not stored) with \"\"",
+          withEffort == "xhigh" && threadInfo(t)["effort"] == nil)
 
     _ = call("PATCH", "/api/threads/\(t)", ["mode": "plan"])
     check("\"full access\" mode is refused unless explicitly enabled", call("PATCH", "/api/threads/\(t)", ["mode": "full"]).status == 400)

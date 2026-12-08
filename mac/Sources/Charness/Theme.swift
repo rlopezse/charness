@@ -14,7 +14,7 @@ enum Theme {
     /// The conversation (and the message box).
     static let chat = color(0xFFFFFF, 0x1C1C1E)
     /// The sidebar.
-    static let sidebar = color(0xF4F4F5, 0x151517)
+    static let sidebar = color(0xF5F5F5, 0x151517)
     /// The header above the chat (thread title), and behind the chat itself unless it has its own color.
     static let header = color(0xF4F4F5, 0x151517)
     /// The selected thread in the sidebar, and hover.
@@ -35,7 +35,7 @@ enum Theme {
     /// Code blocks, command output, tool cards.
     static let code = color(0xFAFAFA, 0x232326)
     /// Hairlines and outlines.
-    static let border = color(0xD9D9D9, 0x333336)
+    static let border = color(0xE5E5E5, 0x333336)
     /// The send button and other highlights: the text color (near-black, near-white in dark mode).
     static let accent = color(0x18181B, 0xF4F4F5)
     /// Links in messages (blue, not underlined, as in T3 Code).

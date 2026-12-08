@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        AppModel.applyAppearance(AppModel.savedDarkMode)   // light or dark as last picked, before anything shows
         buildMenu()
         buildWindow()
         NSApp.activate(ignoringOtherApps: true)

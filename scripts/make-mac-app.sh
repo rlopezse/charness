@@ -21,7 +21,7 @@ CLAUDE_CODE_SHA512_X64="sha512-dc3iB+CY3jDpKpDpmvYc4V+UKSkudY29iJ62p0s5TK3h+b7Wq
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="$HERE/mac"
 BUNDLE_ID="local.charness.app"
-APP_VERSION="1.6.0"
+APP_VERSION="1.7.0"
 
 xml() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; printf '%s' "$s"; }
 
